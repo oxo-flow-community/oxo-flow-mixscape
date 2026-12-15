@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+PYTHON=${PYTHON:-python3}
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
 
 echo "==> validate"
 "$OXO" validate main.oxoflow
@@ -16,10 +19,30 @@ echo "==> dry-run with default config"
 # the old "DAG: (dry-run) N rules would execute" became
 # "Plan: would run: N | skip: M | completed: K". Accept either so CI passes
 # with both the latest release and older pins.
-"$OXO" dry-run main.oxoflow --samples first:1 > /tmp/oxo-dryrun-$$.txt 2>&1
-grep -qE "would (execute|run)" /tmp/oxo-dryrun-$$.txt
+"$OXO" dry-run main.oxoflow > "$TMP/dry-run-all.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-all.txt"
+
+echo "==> dry-run for one sample (--samples first:1)"
+"$OXO" dry-run main.oxoflow --samples first:1 > "$TMP/dry-run-first.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-first.txt"
+
+echo "==> dry-run with overridden config (parameter expansion)"
+"$OXO" dry-run main.oxoflow --samples first:1 assay=RNA lda_npcs=7 project_name=probe \
+    > "$TMP/dry-run-override.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-override.txt"
 
 echo "==> debug: expanded commands contain no literal {wildcards}"
-"$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
+"$OXO" debug main.oxoflow > "$TMP/debug.txt" 2>&1
+if grep -q '{sample}' "$TMP/debug.txt"; then
+    echo "unexpanded wildcards in debug output"
+    exit 1
+fi
+
+echo "==> offline static regression checks (metadata, config/args, fixtures, env pins, fail-closed)"
+"$PYTHON" test/check_static.py \
+    --dry-run-all "$TMP/dry-run-all.txt" \
+    --dry-run-first "$TMP/dry-run-first.txt" \
+    --dry-run-override "$TMP/dry-run-override.txt" \
+    --debug "$TMP/debug.txt"
 
 echo "PASS"

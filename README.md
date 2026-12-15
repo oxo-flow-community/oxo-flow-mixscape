@@ -125,9 +125,9 @@ upstream file names.
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | `mixscape` | `mixscape` | Seurat 4.4.0 (r-seurat) | identical R script logic (CalcPerturbSig, RunMixscape, stats plots, ALL_* outputs); `snakemake@` I/O/config access replaced with CLI args. Threads 8 = upstream `8 * threads` (threads=1), mem 32000 MB. |
-| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | identical R script logic (MixscapeLDA, RunUMAP, FILTERED_*/LDA_data outputs). |
+| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | identical R script logic (MixscapeLDA, RunUMAP, FILTERED_*/LDA_data outputs); when no perturbed cells / no significant DE genes survive, all declared outputs (including `FILTERED_metadata.csv`) are written as empty results. |
 | `visualize` | `visualize` | Seurat 4.4.0 (r-seurat) | identical R script logic (PerturbScore, PosteriorProbability, optional `{Antibody_Capture}_expression` violin plots). The antibody-expression plot dir is produced by the script (same guard as upstream) but is not a declared rule output — oxo-flow cannot declare conditionally-enabled outputs. |
-| `env_export` | `env_export_mixscape`, `env_export_lda` | conda (user's install) | upstream's single rule with an `{env}` wildcard split into two explicit rules (environments cannot be wildcarded); `conda env export > {output}` verbatim. `conda` itself is unpinned, exactly as upstream. |
+| `env_export` | `env_export_mixscape`, `env_export_lda` | conda (user's install) | upstream's single rule with an `{env}` wildcard split into two explicit rules (environments cannot be wildcarded); `conda env export > {output}` verbatim. `conda` itself is unpinned, exactly as upstream. The export is a snapshot of the host-resolved environment (builds/URLs included), so it varies by resolver/host rather than being a portable lockfile. |
 | `config_export` | `config_export` | pyyaml 6.0.1 | upstream `run:` block (`yaml.dump(config)`) ported to `scripts/export_config.py`; runtime config values passed as CLI args. pyyaml pinned at port time (2026-08-15) — upstream relied on the unpinned Snakemake runtime env. |
 | `annot_export` | `annot_export` | — | `cp {input} {output}` verbatim. |
 | `all` (target) | — | — | not ported: oxo-flow's target is implicit (all rules are targets). |
@@ -153,8 +153,13 @@ was dropped.
 ## Test
 
 ```bash
-bash test/run.sh   # validate + lint + dry-run against the fixtures
+bash test/run.sh   # validate + lint + dry-run + debug + offline regression checks
 ```
+
+`test/check_static.py` (stdlib-only Python 3.6+) adds offline assertions for
+metadata/scope consistency, config and script-argument expansion, fixture
+integrity (Seurat object metadata/guides/assay), env pin coverage, and
+fail-closed output handling.
 
 ## License
 
