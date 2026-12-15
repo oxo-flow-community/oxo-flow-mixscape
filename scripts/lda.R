@@ -66,6 +66,7 @@ if (ko_cells == 0) {
     warning("no perturbed cells (", runMixscape_params[["prtb_type"]],
             ") in the object — writing empty LDA outputs")
     saveRDS(list(), file = lda_object_path)
+    write.csv(data.frame(), file = file.path(sample_dir, "FILTERED_metadata.csv"), row.names = FALSE)
     write.csv(data.frame(), file = lda_data_path, row.names = FALSE)
     write.csv(data.frame(), file = filtered_prtb_data_path, row.names = FALSE)
     write.csv(data.frame(), file = filtered_assay_data_path, row.names = FALSE)

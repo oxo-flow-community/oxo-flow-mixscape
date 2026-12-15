@@ -1,0 +1,498 @@
+#!/usr/bin/env python3
+"""Offline static regression checks for the oxo-flow-mixscape port.
+
+Run from anywhere: python3 test/check_static.py
+Optional: --dry-run-all/--dry-run-first/--dry-run-override/--debug FILE
+to also validate rendered plan/debug output collected by test/run.sh.
+
+Covers: metadata/scope consistency, config defaults and placeholder expansion,
+script-argument contracts (incl. config_export ordering), env pin coverage,
+fixture truth (Seurat RDS metadata/guides/assay/cell-gene names), README
+claims, and fail-closed output handling. Stdlib only, Python 3.6+, no network.
+"""
+import argparse
+import ast
+import csv
+import gzip
+import json
+import re
+import shlex
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ERRORS = []
+
+
+def check(cond, msg):
+    if not cond:
+        ERRORS.append(msg)
+        print("FAIL: %s" % msg)
+    return cond
+
+
+def text(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def strip_comment(line):
+    """Remove a # comment outside double quotes."""
+    quote = False
+    escaped = False
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote:
+            escaped = True
+            continue
+        if ch == '"':
+            quote = not quote
+            continue
+        if ch == "#" and not quote:
+            return line[:i]
+    return line
+
+
+def parse_value(raw):
+    raw = raw.strip()
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    try:
+        return ast.literal_eval(raw)
+    except Exception:
+        return raw
+
+
+def parse_config(src):
+    m = re.search(r"(?m)^\[config\]\s*$\n?", src)
+    section = src[m.end():] if m else ""
+    out = {}
+    for line in section.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and out:
+            break
+        if not stripped or stripped.startswith("#"):
+            continue
+        m = re.match(r"^([a-z_][a-z0-9_]*)\s*=\s*(.*)$", line)
+        if m:
+            out[m.group(1)] = parse_value(strip_comment(m.group(2)))
+    return out
+
+
+def rule_blocks(src):
+    return re.split(r"(?m)^\[\[rules\]\]\s*$", src)[1:]
+
+
+def rule_name(block):
+    m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', block)
+    return m.group(1) if m else None
+
+
+def unescape_toml(s):
+    return s.replace('\\"', '"').replace("\\\\", "\\")
+
+
+def rule_string(block, field):
+    m = re.search(r'(?m)^%s\s*=\s*"(.*)"\s*$' % re.escape(field), block)
+    if m:
+        return unescape_toml(m.group(1))
+    m = re.search(r'(?ms)^%s\s*=\s*"""(.*?)"""' % re.escape(field), block)
+    if m:
+        return unescape_toml(m.group(1).strip())
+    return None
+
+
+def rule_env(block):
+    m = re.search(r'(?m)^conda\s*=\s*"([^"]+)"', block)
+    return m.group(1) if m else None
+
+
+def env_dependencies(path):
+    deps = []
+    in_deps = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = strip_comment(line).strip()
+        if not stripped:
+            continue
+        if stripped == "dependencies:":
+            in_deps = True
+            continue
+        if in_deps:
+            if stripped.startswith("- "):
+                deps.append(stripped[2:].strip())
+            elif not stripped.startswith("#"):
+                in_deps = False
+    return deps
+
+
+def plan_count(output):
+    m = re.search(r"would run:\s*(\d+)", output)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(\d+)\s+rules would execute", output)
+    return int(m.group(1)) if m else None
+
+
+def unresolved_placeholders(output):
+    hits = []
+    for line in output.splitlines():
+        if "WARN" in line:
+            continue
+        for m in re.finditer(r"\{(?:sample|config\.[a-z0-9_]+|input|output)", line):
+            hits.append(m.group(0))
+    return hits
+
+
+def run_static_checks():
+    src = text("main.oxoflow")
+    config = parse_config(src)
+    blocks = rule_blocks(src)
+    names = [rule_name(b) for b in blocks]
+    meta = json.loads(text("metadata.json"))
+
+    # ---- metadata / scope consistency --------------------------------
+    check(len(blocks) == 7, "expected 7 rules in main.oxoflow, found %d" % len(blocks))
+    check(meta.get("rule_count") == len(names),
+          "metadata rule_count %r != actual rule count %d" % (meta.get("rule_count"), len(names)))
+    check(meta.get("scope") == names,
+          "metadata scope does not match rule names in main.oxoflow")
+    check(meta.get("excluded") == [], "metadata excluded should be empty")
+    check(len(set(names)) == len(names), "duplicate rule names in main.oxoflow")
+
+    # ---- config defaults, placeholders, config_export order -----------
+    expected_defaults = {
+        "mem": "32000", "threads": "1",
+        "annotation": "test/fixtures/annotation.csv",
+        "result_path": "results", "project_name": "myCROPseq",
+        "data_dir": "test/fixtures/data", "grna_split_symbol": "-",
+        "assay": "SCT", "variable_features_only": "0",
+        "grna_col": "gRNAcall", "gene_col": "KOcall",
+        "nt_term": "NonTargeting", "n_neighbors": "30", "ndims": "40",
+        "cps_split_by_col": "", "fine_mode": "FALSE", "lfc_th": "0.1",
+        "mixscape_split_by_col": "", "min_de_genes": "5", "min_cells": "5",
+        "prtb_type": "KO", "lda_npcs": "10", "antibody_capture": "",
+    }
+    check(config == expected_defaults,
+          "config defaults drifted from expected defaults (got keys %r)" % sorted(config))
+    used_cfg = set(re.findall(r"\{config\.([a-z0-9_]+)\}", src))
+    check(used_cfg <= set(config),
+          "undefined config placeholders: %r" % sorted(used_cfg - set(config)))
+    check(set(config) <= used_cfg,
+          "config keys never substituted in main.oxoflow: %r" % sorted(set(config) - used_cfg))
+
+    ce = next((b for b in blocks if rule_name(b) == "config_export"), "")
+    ce_cmd = rule_string(ce, "script") or ""
+    ce_placeholders = re.findall(r"\{config\.([a-z0-9_]+)\}", ce_cmd)
+    exp_src = text("scripts/export_config.py")
+    tup = re.search(r"out_path\s*=\s*args\[-1\][\s\S]*?\(\s*(.*?)\s*\)\s*=\s*args\[:-1\]",
+                    exp_src, re.S)
+    tuple_names = []
+    if tup:
+        tuple_names = [x.strip() for x in tup.group(1).replace("\n", " ").split(",") if x.strip()]
+    check(len(tuple_names) == 22 and len(ce_placeholders) == 22,
+          "config_export expects 22 config args (script tuple %d, rule %d)"
+          % (len(tuple_names), len(ce_placeholders)))
+    check(ce_placeholders == tuple_names,
+          "config_export argument order in main.oxoflow differs from scripts/export_config.py")
+
+    # ---- rule structure, scripts, env pins ----------------------------
+    scripts_referenced = set()
+    for block in blocks:
+        name = rule_name(block)
+        check(bool(re.search(r'(?m)^description\s*=\s*"', block)),
+              "rule %s has no description" % name)
+        for field in ("script", "shell"):
+            val = rule_string(block, field)
+            if not val:
+                continue
+            for m in re.finditer(r"(?:^|\s)(scripts/[A-Za-z0-9_./-]+)", val):
+                scripts_referenced.add(m.group(1))
+    for rel in sorted(scripts_referenced):
+        check((ROOT / rel).is_file(), "referenced script missing: %s" % rel)
+    check("scripts/utils.R" in scripts_referenced or (ROOT / "scripts/utils.R").is_file(),
+          "scripts/utils.R missing")
+
+    env_files = sorted(p.name for p in (ROOT / "envs").glob("*.yaml"))
+    env_set = set()
+    env_pins = {}
+    all_deps = set()
+    for fname in env_files:
+        deps = env_dependencies(ROOT / "envs" / fname)
+        check(bool(deps), "envs/%s has no dependencies" % fname)
+        for dep in deps:
+            check("=" in dep, "unpinned dependency in envs/%s: %s" % (fname, dep))
+            check(re.match(r"^[A-Za-z0-9_.-]+=[^=]+$", dep) is not None,
+                  "malformed dependency pin in envs/%s: %s" % (fname, dep))
+            pkg, ver = dep.split("=", 1)
+            all_deps.add(pkg)
+            env_pins.setdefault(pkg, set()).add(ver)
+
+    no_env = []
+    referenced_envs = set()
+    for block in blocks:
+        name = rule_name(block)
+        env = rule_env(block)
+        if env is None:
+            no_env.append(name)
+        else:
+            referenced_envs.add(env)
+            check((ROOT / env).is_file(), "rule %s references missing env %s" % (name, env))
+    check(no_env == ["annot_export"], "expected only annot_export without an env, got %r" % no_env)
+    check(referenced_envs == set("envs/" + f for f in env_files),
+          "env files referenced by rules do not match envs/: %r" % sorted(referenced_envs))
+
+    toolchain = meta.get("installation", {}).get("toolchain", "")
+    meta_pins = re.findall(r"([a-z][a-z0-9.-]*)\s+([0-9][A-Za-z0-9._-]*)", toolchain)
+    check(len(meta_pins) >= 10, "metadata toolchain pin list too short: %r" % meta_pins)
+    for pkg, ver in meta_pins:
+        check(pkg in env_pins, "metadata pin %s not declared in envs/" % pkg)
+        check(env_pins.get(pkg) == {ver},
+              "metadata pin %s %s != env pins %r" % (pkg, ver, env_pins.get(pkg)))
+    readme = text("README.md")
+    readme_pins = re.findall(r"(r-[a-z0-9-]+|pyyaml)\s+([0-9][A-Za-z0-9._-]*)", readme)
+    check(("r-seurat", "4.4.0") in readme_pins and ("r-seuratobject", "4.1.4") in readme_pins,
+          "README env pin versions missing (expected r-seurat 4.4.0 / r-seuratobject 4.1.4)")
+    for pkg, ver in readme_pins:
+        check(pkg in env_pins and ver in env_pins[pkg],
+              "README pin %s %s does not match envs/%r" % (pkg, ver, env_pins.get(pkg)))
+
+    meta_tools = [t.lower() for t in meta.get("tools", []) if t.lower() != "conda"]
+    for tool in meta_tools:
+        check(tool in all_deps or ("r-" + tool) in all_deps,
+              "metadata tool %s not present in envs/" % tool)
+    for dep in sorted(all_deps):
+        short = dep[2:] if dep.startswith("r-") else dep
+        check(short in meta_tools, "env dependency %s missing from metadata tools" % dep)
+
+    # ---- R script positional-argument contracts -----------------------
+    commands = {}
+    for block in blocks:
+        name = rule_name(block)
+        cmd = None
+        script_field = rule_string(block, "script")
+        if script_field and "scripts/" in script_field:
+            cmd = script_field
+        else:
+            shell = rule_string(block, "shell") or ""
+            for line in shell.splitlines():
+                if "scripts/" in line:
+                    cmd = line.strip()
+                    break
+        if cmd:
+            commands[name] = cmd
+
+    for name, cmd in commands.items():
+        toks = shlex.split(cmd)
+        sidx = next((i for i, t in enumerate(toks) if t.startswith("scripts/")), None)
+        if sidx is None:
+            continue
+        script = toks[sidx]
+        nargs = len(toks) - sidx - 1
+        if script.endswith(".R"):
+            rsrc = text(script)
+            indices = sorted(set(int(x) for x in re.findall(r"\bargs\[(\d+)\]", rsrc)))
+            check(bool(indices), "%s (%s) does not index args[]" % (name, script))
+            if indices:
+                check(nargs == max(indices),
+                      "%s passes %d args to %s but script reads args[1..%d]"
+                      % (name, nargs, script, max(indices)))
+                check(indices == list(range(1, max(indices) + 1)),
+                      "%s reads non-contiguous args[] indices %r" % (script, indices))
+        elif script.endswith("export_config.py"):
+            check(nargs == len(tuple_names) + 1,
+                  "config_export passes %d args to export_config.py (expected %d)"
+                  % (nargs, len(tuple_names) + 1))
+
+    # ---- fixture truth -------------------------------------------------
+    with open(str(ROOT / "test/fixtures/annotation.csv"), newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    sample_groups = re.search(r"\[\[sample_groups\]\][\s\S]*?\bsamples\s*=\s*\[([^\]]+)\]", src)
+    group_samples = ast.literal_eval("[" + sample_groups.group(1) + "]") if sample_groups else []
+    annotation_samples = [r.get("name") for r in rows]
+    check(annotation_samples == ["S1", "S2"], "annotation sample list drifted: %r" % annotation_samples)
+    check(annotation_samples == group_samples,
+          "annotation samples %r != sample_groups samples %r" % (annotation_samples, group_samples))
+    for row in rows:
+        s = row.get("name")
+        expected_path = "%s/%s.rds" % (config["data_dir"], s)
+        check(row.get("data") == expected_path,
+              "annotation data path for %s is %r, expected %r" % (s, row.get("data"), expected_path))
+        check((ROOT / expected_path).is_file(), "fixture missing: %s" % expected_path)
+
+    gen = text("test/fixtures/make_fixtures.R")
+    for pat in (r"n_genes <- 60", r"n_cells <- 100", r"set\.seed\(42\)",
+                r"SCTransform", r"gRNAcall", r"KOcall", r"NonTargeting", r"STAT1"):
+        check(re.search(pat, gen) is not None,
+              "make_fixtures.R no longer documents fixture invariant: %s" % pat)
+
+    fixture_bytes = {}
+    for sample in annotation_samples:
+        path = ROOT / "test/fixtures/data" / (sample + ".rds")
+        raw = path.read_bytes()
+        fixture_bytes[sample] = raw
+        check(raw[:2] == b"\x1f\x8b", "%s is not gzip-compressed RDS" % path.name)
+        try:
+            data = gzip.decompress(raw)
+        except Exception as exc:
+            check(False, "%s does not decompress: %s" % (path.name, exc))
+            continue
+        check(data[:2] == b"X\n", "%s is not an XDR RDS stream" % path.name)
+        check(len(data) > 100000, "%s unexpectedly small (%d bytes)" % (path.name, len(data)))
+        for i in range(1, 101):
+            tok = ("%s_CELL%02d" % (sample, i)).encode()
+            check(tok in data, "%s missing cell token %s" % (path.name, tok.decode()))
+        check(("%s_CELL101" % sample).encode() not in data,
+              "%s contains unexpected cell %s_CELL101 (fixture n_cells claim)" % (path.name, sample))
+        for g in range(1, 61):
+            tok = ("GENE%02d" % g).encode()
+            check(tok in data, "%s missing gene token %s" % (path.name, tok.decode()))
+        check(b"GENE61" not in data,
+              "%s contains unexpected GENE61 (fixture n_genes claim)" % path.name)
+        for tok in (b"gRNAcall", b"KOcall", b"NonTargeting", b"STAT1-1", b"STAT1-2",
+                    b"STAT1-3", b"SCT"):
+            check(tok in data, "%s missing metadata/assay token %s" % (path.name, tok.decode()))
+        other = "S2" if sample == "S1" else "S1"
+        check(("%s_CELL01" % other).encode() not in data,
+              "%s contains cells from the other sample" % path.name)
+    check(fixture_bytes.get("S1") != fixture_bytes.get("S2"),
+          "S1.rds and S2.rds are identical")
+
+    # ---- README / docs claims -----------------------------------------
+    check("7 rules" in readme, "README no longer states the 7-rule DAG")
+    check('default `"SCT"`' in readme, "README no longer documents default assay SCT")
+    check(config["assay"] == "SCT", "config assay is not SCT")
+    check('upstream default `"AB"`' in readme,
+          "README no longer documents the upstream antibody_capture=AB default")
+    check(config["antibody_capture"] == "", "port antibody_capture default must stay disabled (empty)")
+    ref_cfg = text("config/config.yaml")
+    check(re.search(r'(?m)^Antibody_Capture:\s*"AB"\s*$', ref_cfg) is not None,
+          "reference config/config.yaml upstream Antibody_Capture default is not AB")
+    check("check_static.py" in readme, "README Test section does not mention check_static.py")
+
+    # ---- fail-closed / declared-output handling -----------------------
+    for pat in (r"\|\|\s*true", r"\btouch\s", r";\s*exit\s+0"):
+        check(re.search(pat, src) is None,
+              "main.oxoflow contains a masked/fail-open pattern %r" % pat)
+    for rel in ("scripts/mixscape.R", "scripts/lda.R", "scripts/visualize.R"):
+        check(re.search(r"\btouch\s|\|\|\s*true", text(rel)) is None,
+              "%s contains a masked/touch pattern" % rel)
+
+    lda_block = next((b for b in blocks if rule_name(b) == "lda"), "")
+    lm = re.search(r"(?ms)^output\s*=\s*\[(.*?)\]", lda_block)
+    lda_outputs = re.findall(r'"([^"]+)"', lm.group(1)) if lm else []
+    lda_src = text("scripts/lda.R")
+    check(len(lda_outputs) == 6, "expected 6 lda outputs, found %d" % len(lda_outputs))
+    for out in lda_outputs:
+        base = out.rsplit("/", 1)[-1]
+        if "{config.assay}" in base:
+            check('paste0("FILTERED_", assay, "_data.csv")' in lda_src,
+                  "lda.R does not write declared dynamic output %s" % base)
+        elif base == "LDA_UMAP.png":
+            check('"LDA_UMAP.png"' in lda_src and '"plots"' in lda_src,
+                  "lda.R does not write declared output %s" % base)
+        else:
+            check('"%s"' % base in lda_src,
+                  "lda.R does not write declared output %s" % base)
+    empty_branch = re.search(r"if \(ko_cells == 0\) \{(.*?)\n\}", lda_src, re.S)
+    check(empty_branch is not None, "lda.R no-perturbed-cells branch not found")
+    if empty_branch:
+        check("FILTERED_metadata.csv" in empty_branch.group(1),
+              "lda.R no-perturbed-cells branch omits declared FILTERED_metadata.csv")
+        check('quit(save = "no", status = 0)' in empty_branch.group(1),
+              "lda.R no-perturbed-cells branch exit semantics changed")
+
+    return names
+
+
+def run_output_checks(args):
+    if args.dry_run_all:
+        out = Path(args.dry_run_all).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 10,
+              "default dry-run plan should have 10 instances (2 samples), got %r" % plan_count(out))
+        for inst in ("mixscape_cohort_S1", "mixscape_cohort_S2",
+                     "lda_cohort_S1", "lda_cohort_S2",
+                     "visualize_cohort_S1", "visualize_cohort_S2",
+                     "env_export_mixscape", "env_export_lda",
+                     "config_export", "annot_export"):
+            check(re.search(r"\b%s\b" % re.escape(inst), out) is not None,
+                  "default dry-run missing rule instance %s" % inst)
+        for tok in ("results/mixscape_seurat/S1/ALL_object.rds",
+                    "results/mixscape_seurat/S2/FILTERED_SCT_data.csv",
+                    "Rscript scripts/mixscape.R test/fixtures/data/S2.rds",
+                    '"SCT"', '"NonTargeting"',
+                    "cp test/fixtures/annotation.csv results/mixscape_seurat/configs/myCROPseq_annot.csv",
+                    "conda env export > results/mixscape_seurat/envs/seurat_mixscape.yaml"):
+            check(tok in out, "default dry-run missing expanded token %r" % tok)
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in default dry-run: %r" % unresolved_placeholders(out))
+
+    if args.dry_run_first:
+        out = Path(args.dry_run_first).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 7,
+              "--samples first:1 dry-run plan should have 7 instances, got %r" % plan_count(out))
+        for inst in ("mixscape_cohort_S1", "lda_cohort_S1", "visualize_cohort_S1",
+                     "env_export_mixscape", "env_export_lda", "config_export", "annot_export"):
+            check(re.search(r"\b%s\b" % re.escape(inst), out) is not None,
+                  "first:1 dry-run missing rule instance %s" % inst)
+        check("mixscape_cohort_S2" not in out and "S2/ALL_object.rds" not in out,
+              "--samples first:1 unexpectedly expanded S2 instances")
+        check("Rscript scripts/mixscape.R test/fixtures/data/S1.rds results/mixscape_seurat/S1/ALL_object.rds \"SCT\"" in out,
+              "first:1 dry-run missing expanded mixscape command")
+        check('"KO" "10"' in out, "first:1 dry-run missing default lda_npcs=10 expansion")
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in first:1 dry-run: %r" % unresolved_placeholders(out))
+
+    if args.dry_run_override:
+        out = Path(args.dry_run_override).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 7,
+              "override dry-run plan should have 7 instances, got %r" % plan_count(out))
+        for tok in ('results/mixscape_seurat/configs/probe_annot.csv',
+                    'results/mixscape_seurat/configs/probe_config.yaml',
+                    'Rscript scripts/mixscape.R test/fixtures/data/S1.rds results/mixscape_seurat/S1/ALL_object.rds "RNA"',
+                    'Rscript scripts/lda.R results/mixscape_seurat/S1/ALL_object.rds "RNA" "KOcall" "NonTargeting" "KO" "0.1" "7"',
+                    '"KO" "7"'):
+            check(tok in out, "override dry-run missing expanded token %r" % tok)
+        check('"SCT"' not in out and "myCROPseq" not in out,
+              "override dry-run leaks default assay/project_name values")
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in override dry-run: %r" % unresolved_placeholders(out))
+
+    if args.debug:
+        out = Path(args.debug).read_text(encoding="utf-8", errors="replace")
+        for inst in ("mixscape_cohort_S1", "mixscape_cohort_S2",
+                     "lda_cohort_S1", "lda_cohort_S2",
+                     "visualize_cohort_S1", "visualize_cohort_S2",
+                     "env_export_mixscape", "env_export_lda",
+                     "config_export", "annot_export"):
+            check(("Rule: %s" % inst) in out, "debug output missing rule %s" % inst)
+        for tok in ('Shell (expanded): Rscript scripts/mixscape.R test/fixtures/data/S2.rds results/mixscape_seurat/S2/ALL_object.rds "SCT"',
+                    "conda env export > results/mixscape_seurat/envs/seurat_lda.yaml",
+                    "cp test/fixtures/annotation.csv results/mixscape_seurat/configs/myCROPseq_annot.csv",
+                    "results/mixscape_seurat/S2/FILTERED_SCT_data.csv"):
+            check(tok in out, "debug output missing expanded token %r" % tok)
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in debug output: %r" % unresolved_placeholders(out))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run-all")
+    parser.add_argument("--dry-run-first")
+    parser.add_argument("--dry-run-override")
+    parser.add_argument("--debug")
+    args = parser.parse_args()
+
+    run_static_checks()
+    run_output_checks(args)
+    if ERRORS:
+        print("FAILED: %d check(s) failed" % len(ERRORS))
+        return 1
+    print("static checks PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
