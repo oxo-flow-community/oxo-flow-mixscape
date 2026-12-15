@@ -35,6 +35,13 @@ def text(rel):
     return (ROOT / rel).read_text(encoding="utf-8")
 
 
+def text_if_exists(rel):
+    path = ROOT / rel
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8")
+
+
 def strip_comment(line):
     """Remove a # comment outside double quotes."""
     quote = False
@@ -96,12 +103,15 @@ def unescape_toml(s):
 
 
 def rule_string(block, field):
-    m = re.search(r'(?m)^%s\s*=\s*"(.*)"\s*$' % re.escape(field), block)
-    if m:
-        return unescape_toml(m.group(1))
+    # Triple-quoted blocks must be tested FIRST: the single-line pattern also
+    # matches the opening `field = """` line and would return a single quote.
     m = re.search(r'(?ms)^%s\s*=\s*"""(.*?)"""' % re.escape(field), block)
     if m:
         return unescape_toml(m.group(1).strip())
+    m = re.search(r'(?m)^%s\s*=\s*"(.*)"\s*$' % re.escape(field), block)
+    if m:
+        value = unescape_toml(m.group(1))
+        return value if value != '"' else None
     return None
 
 
@@ -144,6 +154,20 @@ def unresolved_placeholders(output):
         for m in re.finditer(r"\{(?:sample|config\.[a-z0-9_]+|input|output)", line):
             hits.append(m.group(0))
     return hits
+
+
+def r_script_arg_errors(script, nargs, rsrc):
+    """Return contract violations between a command's arg count and args[]."""
+    errors = []
+    indices = sorted(set(int(x) for x in re.findall(r"\bargs\[(\d+)\]", rsrc)))
+    if not indices:
+        return ["%s does not index args[]" % script]
+    if nargs != max(indices):
+        errors.append("%s passes %d args but script reads args[1..%d]"
+                      % (script, nargs, max(indices)))
+    if indices != list(range(1, max(indices) + 1)):
+        errors.append("%s reads non-contiguous args[] indices %r" % (script, indices))
+    return errors
 
 
 def run_static_checks():
@@ -212,8 +236,12 @@ def run_static_checks():
                 scripts_referenced.add(m.group(1))
     for rel in sorted(scripts_referenced):
         check((ROOT / rel).is_file(), "referenced script missing: %s" % rel)
-    check("scripts/utils.R" in scripts_referenced or (ROOT / "scripts/utils.R").is_file(),
-          "scripts/utils.R missing")
+    check((ROOT / "scripts/utils.R").is_file(), "scripts/utils.R missing")
+    for rel in sorted(scripts_referenced):
+        if rel.endswith(".R"):
+            rsrc = text_if_exists(rel)
+            check(rsrc is not None and 'source("scripts/utils.R")' in rsrc,
+                  "%s does not source scripts/utils.R" % rel)
 
     env_files = sorted(p.name for p in (ROOT / "envs").glob("*.yaml"))
     env_set = set()
@@ -284,27 +312,60 @@ def run_static_checks():
         if cmd:
             commands[name] = cmd
 
+    # Triple-quoted shell rules must be parsed, not silently skipped.
+    for rule_key, prefix in (("mixscape", "Rscript scripts/mixscape.R"),
+                             ("lda", "Rscript scripts/lda.R")):
+        blk = next((b for b in blocks if rule_name(b) == rule_key), "")
+        shell_val = rule_string(blk, "shell") or ""
+        check(shell_val.startswith(prefix),
+              "triple-quoted shell for %s not parsed (got %r)" % (rule_key, shell_val[:40]))
+
+    r_contracts = {}
     for name, cmd in commands.items():
         toks = shlex.split(cmd)
         sidx = next((i for i, t in enumerate(toks) if t.startswith("scripts/")), None)
         if sidx is None:
+            check(False, "rule %s command has no scripts/ path: %r" % (name, cmd[:80]))
             continue
         script = toks[sidx]
         nargs = len(toks) - sidx - 1
         if script.endswith(".R"):
-            rsrc = text(script)
-            indices = sorted(set(int(x) for x in re.findall(r"\bargs\[(\d+)\]", rsrc)))
-            check(bool(indices), "%s (%s) does not index args[]" % (name, script))
-            if indices:
-                check(nargs == max(indices),
-                      "%s passes %d args to %s but script reads args[1..%d]"
-                      % (name, nargs, script, max(indices)))
-                check(indices == list(range(1, max(indices) + 1)),
-                      "%s reads non-contiguous args[] indices %r" % (script, indices))
+            rsrc = text_if_exists(script)
+            check(rsrc is not None, "rule %s references missing script %s" % (name, script))
+            if rsrc is None:
+                continue
+            r_contracts[name] = (script, nargs, rsrc)
+            for err in r_script_arg_errors(script, nargs, rsrc):
+                check(False, "%s: %s" % (name, err))
         elif script.endswith("export_config.py"):
+            ssrc = text_if_exists(script)
+            check(ssrc is not None, "rule %s references missing script %s" % (name, script))
             check(nargs == len(tuple_names) + 1,
                   "config_export passes %d args to export_config.py (expected %d)"
                   % (nargs, len(tuple_names) + 1))
+
+    for name in ("mixscape", "lda", "visualize"):
+        check(name in r_contracts,
+              "R positional-argument contract did not cover rule %s (parsed %r)"
+              % (name, sorted(r_contracts)))
+    if "mixscape" in r_contracts:
+        check(r_contracts["mixscape"][1] == 18,
+              "mixscape command should pass 18 args, got %d" % r_contracts["mixscape"][1])
+    if "lda" in r_contracts:
+        check(r_contracts["lda"][1] == 7,
+              "lda command should pass 7 args, got %d" % r_contracts["lda"][1])
+
+    # Self-test: the reviewed contract mutations must be rejected.
+    for name, old, new in (("mixscape", "args[18]", "args[19]"),
+                           ("lda", "args[7]", "args[8]")):
+        if name not in r_contracts:
+            continue
+        script, nargs, rsrc = r_contracts[name]
+        mutated = rsrc.replace(old, new)
+        check(mutated != rsrc,
+              "mutation self-test anchor %s not found in %s" % (old, script))
+        check(bool(r_script_arg_errors(script, nargs, mutated)),
+              "mutation self-test failed: %s %s -> %s still passes" % (script, old, new))
 
     # ---- fixture truth -------------------------------------------------
     with open(str(ROOT / "test/fixtures/annotation.csv"), newline="") as fh:
@@ -377,7 +438,11 @@ def run_static_checks():
         check(re.search(pat, src) is None,
               "main.oxoflow contains a masked/fail-open pattern %r" % pat)
     for rel in ("scripts/mixscape.R", "scripts/lda.R", "scripts/visualize.R"):
-        check(re.search(r"\btouch\s|\|\|\s*true", text(rel)) is None,
+        s = text_if_exists(rel)
+        check(s is not None, "%s missing" % rel)
+        if s is None:
+            continue
+        check(re.search(r"\btouch\s|\|\|\s*true", s) is None,
               "%s contains a masked/touch pattern" % rel)
 
     lda_block = next((b for b in blocks if rule_name(b) == "lda"), "")
