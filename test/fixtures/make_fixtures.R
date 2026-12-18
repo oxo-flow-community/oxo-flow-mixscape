@@ -5,22 +5,30 @@
 # gRNAcall/KOcall metadata columns), sized so the dry-run is deterministic
 # on CI without downloading real perturbation screens.
 #
+# Each fixture deliberately contains a 20-gene STAT1 perturbation signature
+# so RunMixscape classifies perturbed cells and PrepLDA finds enough
+# significant DE genes to exercise the real Mixscape LDA path at the default
+# lfc_th=0.1 and lda_npcs=10 (requires >= npcs+1 = 11 genes). The synthetic
+# data validate the pipeline path only; they are not biological benchmarks.
+#
 # Usage: Rscript make_fixtures.R <outdir>   (default: test/fixtures/data)
+# Regenerate with the pinned Seurat 4.4.0 environment (envs/seurat_mixscape.yaml).
 suppressMessages(library(Seurat))
 
 outdir <- commandArgs(TRUE)[1]
 if (is.na(outdir)) outdir <- "test/fixtures/data"
 dir.create(outdir, showWarnings = FALSE, recursive = TRUE)
-set.seed(42)
 
-make_fixture <- function(sample_name, outdir) {
+make_fixture <- function(sample_name, outdir, seed) {
+    set.seed(seed)
     n_genes <- 60
-    n_cells <- 100  # every class needs comfortable headroom over n_neighbors=30 (live: S2 still hit 'Cannot find more nearest neighbours' at 35/35 — the nn2 runs on PCA-deduped subsets)
-    # Gene-varying Poisson means (0.5..20) + two perturbation-marker genes
-    # with clearly elevated counts: near-uniform rpois(lambda=1) counts made
-    # SCTransform keep zero-variance features only, and RunPCA's irlba died
-    # with 'max(nu, nv) must be positive' (live).
+    n_cells <- 100  # every class needs comfortable headroom over n_neighbors=30
+    # Gene-varying Poisson means (0.5..20) keep SCTransform/RunPCA stable;
+    # the perturbation markers are held at low baseline so their normalized
+    # log-fold change is not compressed by SCTransform's library-size scaling.
     gene_means <- runif(n_genes, 0.5, 20)
+    marker_genes <- 3:22
+    gene_means[marker_genes] <- 1.5
     counts <- matrix(rpois(n_genes * n_cells, lambda = rep(gene_means, n_cells)),
                      nrow = n_genes, ncol = n_cells)
     counts[1, ] <- counts[1, ] + rpois(n_cells, lambda = 15)   # marker 1
@@ -30,18 +38,16 @@ make_fixture <- function(sample_name, outdir) {
     # metadata columns the Mixscape workflow reads (gRNAcall / KOcall)
     guides <- c(sprintf("STAT1-%d", 1:3), "NonTargeting")
     # >=35 NonTargeting cells: CalcPerturbSig's nn2 needs more NT cells
-    # than n_neighbors=30 (live: 'Cannot find more nearest neighbours
-    # than there are points' when the random draw left ~15 NT cells).
+    # than n_neighbors=30.
     gRNAcall <- c(rep("NonTargeting", n_cells %/% 2),
                    sample(guides[1:3], n_cells - n_cells %/% 2, replace = TRUE))
-    # Perturbation signature: STAT1 cells overexpress a 5-gene module so
-    # CalcPerturbSig has real signal and RunMixscape classifies some
-    # cells as KO (live: the plain fixture produced zero KO cells and
-    # lda.R's subset(idents = "KO") failed).
+    # Strong perturbation signature on STAT1 cells: 20 low-baseline genes get
+    # a large extra count module so CalcPerturbSig has real signal, RunMixscape
+    # classifies KO cells, and PrepLDA yields a non-empty projection list.
     stat1_cells <- which(gRNAcall != "NonTargeting")
-    counts[3:12, stat1_cells] <- counts[3:12, stat1_cells] +
-        matrix(rpois(10 * length(stat1_cells), lambda = 200),
-               nrow = 10, ncol = length(stat1_cells))
+    counts[marker_genes, stat1_cells] <- counts[marker_genes, stat1_cells] +
+        matrix(rpois(length(marker_genes) * length(stat1_cells), lambda = 300),
+               nrow = length(marker_genes), ncol = length(stat1_cells))
     obj <- CreateSeuratObject(counts = counts, project = sample_name)
     obj$gRNAcall <- gRNAcall
     obj$KOcall <- ifelse(gRNAcall == "NonTargeting", "NonTargeting", "STAT1")
@@ -51,9 +57,7 @@ make_fixture <- function(sample_name, outdir) {
     saveRDS(obj, file.path(outdir, paste0(sample_name, ".rds")))
 }
 
-# S2 first: its draw passes CalcPerturbSig while the S1 draw hits the
-# nn2 single-point path (live: "Processing rep1" -> "Cannot find more
-# nearest neighbours than there are points"); the generation order
-# decides which draw each sample receives.
-for (s in c("S2", "S1")) make_fixture(s, outdir)
+# Deterministic per-sample seeds; both samples must exercise the real LDA path.
+make_fixture("S1", outdir, 42)
+make_fixture("S2", outdir, 43)
 cat("wrote:", list.files(outdir, pattern = "\\.rds$"), "\n")

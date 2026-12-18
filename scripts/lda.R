@@ -24,6 +24,10 @@ options(expressions = 5e5)
 #   6  RunMixscape.lfc_th
 #   7  MixscapeLDA.npcs
 args <- commandArgs(TRUE)
+if (length(args) != 7) {
+    stop("expected 7 positional arguments: <ALL_object.rds> <assay> <gene_col> <nt_term> <prtb_type> <lfc_th> <npcs>; got ",
+         length(args))
+}
 mixscape_object_path <- args[1]
 sample_dir <- dirname(mixscape_object_path)
 
@@ -43,122 +47,103 @@ mixscapeLDA_params <- list(
 
 # outputs (same names as upstream; derived from the sample result dir)
 lda_object_path <- file.path(sample_dir, "FILTERED_object.rds")
+metadata_path <- file.path(sample_dir, "FILTERED_metadata.csv")
+stats_path <- file.path(sample_dir, "FILTERED_stats.txt")
 lda_plot_path <- file.path(sample_dir, "plots", "LDA_UMAP.png")
 lda_data_path <- file.path(sample_dir, "LDA_data.csv")
 filtered_prtb_data_path <- file.path(sample_dir, "FILTERED_PRTB_data.csv")
 filtered_assay_data_path <- file.path(sample_dir, paste0("FILTERED_", assay, "_data.csv"))
 
+# Fail closed on reruns: clear rule-scoped outputs from any previous run so a
+# failed LDA cannot leave stale files that look like a successful result.
+stale_outputs <- c(
+    lda_object_path,
+    metadata_path,
+    stats_path,
+    lda_data_path,
+    filtered_prtb_data_path,
+    filtered_assay_data_path,
+    lda_plot_path
+)
+unlink(stale_outputs, force = TRUE)
+if (any(file.exists(stale_outputs))) {
+    stop("could not remove stale LDA outputs: ",
+         paste(stale_outputs[file.exists(stale_outputs)], collapse = ", "))
+}
+
 ### load mixscape data
 data <- readRDS(file = file.path(mixscape_object_path))
 DefaultAssay(object = data) <- assay
 
-# Remove non-perturbed cells. On samples where the classifier found no
-# perturbed class (live: the synthetic fixtures — RunMixscape assigns no
-# KO cells), emit the empty-result outputs instead of hard-failing:
-# upstream's channel would also carry an empty object through.
+# Remove non-perturbed cells. LDA requires both a perturbed class and
+# non-targeting cells; if either is absent the analysis cannot be run, so
+# fail closed instead of emitting empty placeholder outputs.
 Idents(data) <- "mixscape_class.global"
-wanted <- c(runMixscape_params[["prtb_type"]], calcPerturbSig_params[["nt_term"]])
-present <- wanted[wanted %in% levels(Idents(data))]
-# the level can exist with ZERO cells (live: the "KO" level was present
-# but empty, the subset passed and MixscapeLDA's DE died on 0 rows)
-ko_cells <- sum(Idents(data) == runMixscape_params[["prtb_type"]])
+ko_cells <- sum(Idents(data) == runMixscape_params[["prtb_type"]], na.rm = TRUE)
+nt_cells <- sum(Idents(data) == calcPerturbSig_params[["nt_term"]], na.rm = TRUE)
 if (ko_cells == 0) {
-    warning("no perturbed cells (", runMixscape_params[["prtb_type"]],
-            ") in the object — writing empty LDA outputs")
-    saveRDS(list(), file = lda_object_path)
-    write.csv(data.frame(), file = file.path(sample_dir, "FILTERED_metadata.csv"), row.names = FALSE)
-    write.csv(data.frame(), file = lda_data_path, row.names = FALSE)
-    write.csv(data.frame(), file = filtered_prtb_data_path, row.names = FALSE)
-    write.csv(data.frame(), file = filtered_assay_data_path, row.names = FALSE)
-    png(lda_plot_path, width = 400, height = 400)
-    plot.new()
-    text(0.5, 0.5, "no perturbed cells")
-    dev.off()
-    quit(save = "no", status = 0)
+    stop("no perturbed cells (", runMixscape_params[["prtb_type"]],
+         ") in ", mixscape_object_path,
+         "; cannot run LDA (check RunMixscape classification or prtb_type)")
 }
-sub <- subset(data, idents = present)
+if (nt_cells == 0) {
+    stop("no non-targeting cells (", calcPerturbSig_params[["nt_term"]],
+         ") in ", mixscape_object_path,
+         "; cannot run LDA (check nt_term or input data)")
+}
+wanted <- c(runMixscape_params[["prtb_type"]], calcPerturbSig_params[["nt_term"]])
+sub <- subset(data, idents = wanted)
 
 ### perform Linear Discriminant Analysis (LDA)
 # run LDA to reduce the dimensionality of the data
 # https://satijalab.org/seurat/reference/mixscapelda
-empty_lda_outputs <- function() {
-    saveRDS(list(), file = lda_object_path)
-    write.csv(data.frame(), file = file.path(sample_dir, "FILTERED_metadata.csv"), row.names = FALSE)
-    write.csv(data.frame(), file = lda_data_path, row.names = FALSE)
-    write.csv(data.frame(), file = filtered_prtb_data_path, row.names = FALSE)
-    write.csv(data.frame(), file = filtered_assay_data_path, row.names = FALSE)
-    png(lda_plot_path, width = 400, height = 400)
-    plot.new()
-    text(0.5, 0.5, "LDA unavailable")
-    dev.off()
-}
 
 # Workaround for Seurat 4.4.0: MixscapeLDA accepts logfc.threshold but its
 # body never forwards it to PrepLDA, which therefore always runs at its own
 # default 0.25. When DE at 0.25 yields fewer than npcs+1 significant genes
-# per perturbation, PrepLDA silently returns an empty projection list and
-# RunLDA then dies with "replacement has N rows, data has 0" — which the
-# catch below would swallow into silent empty outputs. Calling the exported
+# per perturbation, PrepLDA returns an empty projection list and RunLDA then
+# dies with "replacement has N rows, data has 0". Calling the exported
 # PrepLDA/RunLDA directly (both are exported in Seurat 4.x) and forwarding
 # the configured lfc_th restores the intended behaviour. The remaining
 # MixscapeLDA arguments are no-ops in 4.4.0 as well (RunLDA's own defaults
 # are seed=42 and reduction.key="LDA_", identical to what we pass).
-# Live-pinned on the seurat_lda env (R 4.4.1 / Seurat 4.4.0): lfc 0.25 ->
-# 10 sig DE genes (< npcs+1=11, empty), lfc 0.1 -> 14 (works).
-projected_pcs <- tryCatch(
-    PrepLDA(
-        object = sub,
-        de.assay = assay,
-        pc.assay = "PRTB",
-        labels = calcPerturbSig_params[["gene_col"]],
-        nt.label = calcPerturbSig_params[["nt_term"]],
-        npcs = mixscapeLDA_params[["npcs"]],
-        verbose = TRUE,
-        logfc.threshold = runMixscape_params[["lfc_th"]]
-    ),
-    error = function(e) {
-        warning("PrepLDA failed (", conditionMessage(e),
-                ") — writing empty LDA outputs")
-        empty_lda_outputs()
-        quit(save = "no", status = 0)
-    }
+# Both calls are intentionally unguarded: Seurat/PrepLDA/RunLDA errors must
+# exit nonzero rather than being converted into empty successful outputs.
+projected_pcs <- PrepLDA(
+    object = sub,
+    de.assay = assay,
+    pc.assay = "PRTB",
+    labels = calcPerturbSig_params[["gene_col"]],
+    nt.label = calcPerturbSig_params[["nt_term"]],
+    npcs = mixscapeLDA_params[["npcs"]],
+    verbose = TRUE,
+    logfc.threshold = runMixscape_params[["lfc_th"]]
 )
 
 if (length(projected_pcs) == 0) {
-    # Legitimate zero-result: no perturbation reached npcs+1 significant DE
-    # genes at the configured threshold (live: synthetic single-gene
-    # fixtures at the default 0.25). Emit the empty outputs instead of
-    # hard-failing.
-    warning("no perturbation yielded >= ", mixscapeLDA_params[["npcs"]] + 1,
-            " significant DE genes at logfc.threshold=",
-            runMixscape_params[["lfc_th"]], " — writing empty LDA outputs")
-    empty_lda_outputs()
-    quit(save = "no", status = 0)
+    stop("PrepLDA produced no perturbation projections: no perturbation had >= ",
+         mixscapeLDA_params[["npcs"]] + 1,
+         " significant DE genes at logfc.threshold=",
+         runMixscape_params[["lfc_th"]],
+         ". Lower lfc_th/lda_npcs or provide data with a stronger perturbation signal.")
 }
 
 # Mirror MixscapeLDA's body (same labels extraction and RunLDA call), with
 # the lda reduction attached under the same "lda" name downstream code and
 # docs expect.
 lda_labels <- sub[[calcPerturbSig_params[["gene_col"]]]][, ]
-sub <- tryCatch({
-    lda_reduction <- RunLDA(
-        object = projected_pcs,
-        labels = lda_labels,
-        assay = assay,
-        verbose = TRUE
-    )
-    sub[["lda"]] <- lda_reduction
-    sub
-    },
-    error = function(e) {
-        warning("RunLDA failed (", conditionMessage(e),
-                ") — writing empty LDA outputs")
-        empty_lda_outputs()
-        quit(save = "no", status = 0)
-    }
+lda_reduction <- RunLDA(
+    object = projected_pcs,
+    labels = lda_labels,
+    assay = assay,
+    verbose = TRUE
 )
+sub[["lda"]] <- lda_reduction
 
 lda_data <- Embeddings(object = sub, reduction = "lda")
+if (nrow(lda_data) == 0 || ncol(lda_data) == 0) {
+    stop("RunLDA produced an empty embedding")
+}
 
 ### Visualize results
 lda_dims <- ncol(lda_data)
