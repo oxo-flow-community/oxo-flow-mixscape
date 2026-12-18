@@ -45,4 +45,13 @@ echo "==> offline static regression checks (metadata, config/args, fixtures, env
     --dry-run-override "$TMP/dry-run-override.txt" \
     --debug "$TMP/debug.txt"
 
+RSCRIPT_BIN=${RSCRIPT:-Rscript}
+if command -v "$RSCRIPT_BIN" >/dev/null 2>&1 && \
+   "$RSCRIPT_BIN" -e 'quit(status = if (requireNamespace("Seurat", quietly = TRUE)) 0 else 1)' >/dev/null 2>&1; then
+    echo "==> live Mixscape/LDA fixture test (real Seurat path)"
+    "$RSCRIPT_BIN" test/test_mixscape_fixture.R
+else
+    echo "==> live Mixscape/LDA fixture test skipped (Seurat R env not available)"
+fi
+
 echo "PASS"

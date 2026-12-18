@@ -170,6 +170,27 @@ def r_script_arg_errors(script, nargs, rsrc):
     return errors
 
 
+def lda_fail_closed_errors(rsrc):
+    """Return violations if lda.R can turn errors/empty data into success."""
+    errors = []
+    if re.search(r"\btry(Catch)?\s*\(", rsrc):
+        errors.append("lda.R wraps computation in try/tryCatch (errors may be swallowed)")
+    if re.search(r"\bquit\s*\(", rsrc):
+        errors.append("lda.R calls quit() instead of failing nonzero")
+    if re.search(r"status\s*=\s*0", rsrc):
+        errors.append("lda.R sets exit status 0 on a failure path")
+    if re.search(r"empty_lda_outputs|saveRDS\s*\(\s*list\s*\(\s*\)", rsrc):
+        errors.append("lda.R can write empty placeholder outputs")
+    for need in ("PrepLDA(", "RunLDA("):
+        if need not in rsrc:
+            errors.append("lda.R missing real %s call" % need)
+    if not re.search(r"ko_cells\s*==\s*0[\s\S]{0,400}?\bstop\s*\(", rsrc):
+        errors.append("lda.R no-perturbed-cells branch does not stop()")
+    if not re.search(r"length\(projected_pcs\)\s*==\s*0[\s\S]{0,400}?\bstop\s*\(", rsrc):
+        errors.append("lda.R empty-projection branch does not stop()")
+    return errors
+
+
 def run_static_checks():
     src = text("main.oxoflow")
     config = parse_config(src)
@@ -384,7 +405,12 @@ def run_static_checks():
         check((ROOT / expected_path).is_file(), "fixture missing: %s" % expected_path)
 
     gen = text("test/fixtures/make_fixtures.R")
-    for pat in (r"n_genes <- 60", r"n_cells <- 100", r"set\.seed\(42\)",
+    for pat in (r"n_genes <- 60", r"n_cells <- 100", r"set\.seed\(seed\)",
+                r'make_fixture\("S1", outdir, 42\)',
+                r'make_fixture\("S2", outdir, 43\)',
+                r"marker_genes <- 3:22",
+                r"gene_means\[marker_genes\] <- 1\.5",
+                r"lambda = 300",
                 r"SCTransform", r"gRNAcall", r"KOcall", r"NonTargeting", r"STAT1"):
         check(re.search(pat, gen) is not None,
               "make_fixtures.R no longer documents fixture invariant: %s" % pat)
@@ -461,13 +487,33 @@ def run_static_checks():
         else:
             check('"%s"' % base in lda_src,
                   "lda.R does not write declared output %s" % base)
-    empty_branch = re.search(r"if \(ko_cells == 0\) \{(.*?)\n\}", lda_src, re.S)
-    check(empty_branch is not None, "lda.R no-perturbed-cells branch not found")
-    if empty_branch:
-        check("FILTERED_metadata.csv" in empty_branch.group(1),
-              "lda.R no-perturbed-cells branch omits declared FILTERED_metadata.csv")
-        check('quit(save = "no", status = 0)' in empty_branch.group(1),
-              "lda.R no-perturbed-cells branch exit semantics changed")
+    for err in lda_fail_closed_errors(lda_src):
+        check(False, err)
+    # Self-test: the previously reviewed fail-open pattern must be rejected.
+    fail_open = lda_src + (
+        '\nempty_lda_outputs <- function() {'
+        ' saveRDS(list(), FILTERED_object.rds);'
+        ' quit(save = "no", status = 0) }\n'
+    )
+    check(bool(lda_fail_closed_errors(fail_open)),
+          "fail-closed mutation self-test failed to reject empty/exit-0 pattern")
+
+    # ---- real Mixscape/LDA fixture integration test --------------------
+    rtest_path = ROOT / "test/test_mixscape_fixture.R"
+    check(rtest_path.is_file(),
+          "real Mixscape/LDA fixture integration test missing")
+    if rtest_path.is_file():
+        rtest = rtest_path.read_text(encoding="utf-8")
+        for pat in (r"scripts/mixscape\.R", r"scripts/lda\.R",
+                    r"FILTERED_object\.rds", r"expect_success = FALSE",
+                    r"ncol\(filtered\) > 0", r"Reductions\(filtered\)"):
+            check(re.search(pat, rtest) is not None,
+                  "test/test_mixscape_fixture.R missing assertion: %s" % pat)
+    run_sh = text("test/run.sh")
+    check("test_mixscape_fixture.R" in run_sh,
+          "test/run.sh does not invoke real Mixscape/LDA fixture test")
+    check("written as empty results" not in readme,
+          "README still claims LDA emits empty success results")
 
     return names
 

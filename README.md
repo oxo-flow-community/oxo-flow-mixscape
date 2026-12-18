@@ -125,7 +125,7 @@ upstream file names.
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | `mixscape` | `mixscape` | Seurat 4.4.0 (r-seurat) | identical R script logic (CalcPerturbSig, RunMixscape, stats plots, ALL_* outputs); `snakemake@` I/O/config access replaced with CLI args. Threads 8 = upstream `8 * threads` (threads=1), mem 32000 MB. |
-| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | identical R script logic (MixscapeLDA, RunUMAP, FILTERED_*/LDA_data outputs); when no perturbed cells / no significant DE genes survive, all declared outputs (including `FILTERED_metadata.csv`) are written as empty results. |
+| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | same LDA/UMAP/FILTERED_* outputs via `PrepLDA`/`RunLDA` (with `lfc_th` forwarded; supports 1-D LDA for single perturbations). Fail-closed: missing perturbed/non-targeting cells, fewer than `npcs+1` significant DE genes, or `PrepLDA`/`RunLDA` errors exit nonzero after clearing stale outputs rather than writing empty placeholder results (upstream has no empty-result path either). |
 | `visualize` | `visualize` | Seurat 4.4.0 (r-seurat) | identical R script logic (PerturbScore, PosteriorProbability, optional `{Antibody_Capture}_expression` violin plots). The antibody-expression plot dir is produced by the script (same guard as upstream) but is not a declared rule output — oxo-flow cannot declare conditionally-enabled outputs. |
 | `env_export` | `env_export_mixscape`, `env_export_lda` | conda (user's install) | upstream's single rule with an `{env}` wildcard split into two explicit rules (environments cannot be wildcarded); `conda env export > {output}` verbatim. `conda` itself is unpinned, exactly as upstream. The export is a snapshot of the host-resolved environment (builds/URLs included), so it varies by resolver/host rather than being a portable lockfile. |
 | `config_export` | `config_export` | pyyaml 6.0.1 | upstream `run:` block (`yaml.dump(config)`) ported to `scripts/export_config.py`; runtime config values passed as CLI args. pyyaml pinned at port time (2026-08-15) — upstream relied on the unpinned Snakemake runtime env. |
@@ -143,12 +143,22 @@ nested config keys (`CalcPerturbSig.*`, `RunMixscape.*`, `MixscapeLDA.npcs`,
 `Antibody_Capture`) are flattened in `[config]` — values identical; defaults
 identical except `antibody_capture` (port default `""` = disabled, because the
 bundled fixtures carry no CITE-seq assay; upstream default `"AB"` — set
-`antibody_capture = "AB"` for the upstream behavior); (3) `test/fixtures/*.rds` are tiny genuine Seurat objects generated
-with Seurat 5.4.0 (local toolchain) for dry-run validation only — upstream
-pins r-seurat 4.4.0; (4) the `snakemake@` object access in the R scripts is
+`antibody_capture = "AB"` for the upstream behavior); (3) `test/fixtures/*.rds` are tiny synthetic Seurat objects generated with the pinned Seurat 4.4.0 environment by `test/fixtures/make_fixtures.R`; they carry a 20-gene STAT1 signature so the real `mixscape` and `lda` paths (including non-empty `FILTERED_*` outputs and a real `FILTERED_object.rds`) are exercised deterministically. They validate the pipeline path only and are not biological benchmarks; (4) the `snakemake@` object access in the R scripts is
 replaced with positional CLI args (the ported scripts document the arg
 order); (5) a commented-out draft plotting block in upstream `mixscape.R`
 was dropped.
+
+### Real data limitations
+
+The `lda` rule assumes each sample contains both a perturbed class
+(`prtb_type`, default `KO`) with enough cells and non-targeting cells, and that
+at least one perturbation yields at least `lda_npcs + 1` significant DE genes
+at `lfc_th`. Real screens that are underpowered or classified with no perturbed
+cells cannot produce an LDA projection: the workflow fails the `lda` rule with a
+diagnostic (nonzero exit) rather than emitting empty `FILTERED_*` files. Lower
+`lfc_th`/`lda_npcs` or supply appropriately processed data. The bundled
+fixtures are synthetic and validate only that the real Mixscape/LDA codepath
+runs end-to-end.
 
 ## Test
 
@@ -159,7 +169,13 @@ bash test/run.sh   # validate + lint + dry-run + debug + offline regression chec
 `test/check_static.py` (stdlib-only Python 3.6+) adds offline assertions for
 metadata/scope consistency, config and script-argument expansion, fixture
 integrity (Seurat object metadata/guides/assay), env pin coverage, and
-fail-closed output handling.
+fail-closed output handling. When an R environment with Seurat is available,
+`test/run.sh` also runs `test/test_mixscape_fixture.R`, which executes the real
+`mixscape.R` and `lda.R` scripts on both deterministic fixtures and asserts
+non-empty `FILTERED_object.rds` (with an `lda` reduction) and matrices, then
+verifies the fail-closed paths exit nonzero and leave no outputs. In CI
+without Seurat the R step is skipped with an explicit message; the static
+checks still run.
 
 ## License
 
