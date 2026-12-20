@@ -496,10 +496,20 @@ def run_static_checks():
               "%s contains a masked/touch pattern" % rel)
 
     lda_block = next((b for b in blocks if rule_name(b) == "lda"), "")
-    lm = re.search(r"(?ms)^output\s*=\s*\[(.*?)\]", lda_block)
-    lda_outputs = re.findall(r'"([^"]+)"', lm.group(1)) if lm else []
+    lda_outputs = rule_outputs(lda_block)
     lda_src = text("scripts/lda.R")
-    check(len(lda_outputs) == 6, "expected 6 lda outputs, found %d" % len(lda_outputs))
+    expected_lda_outputs = [
+        "{config.result_path}/mixscape_seurat/{sample}/FILTERED_object.rds",
+        "{config.result_path}/mixscape_seurat/{sample}/FILTERED_metadata.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/FILTERED_stats.txt",
+        "{config.result_path}/mixscape_seurat/{sample}/LDA_data.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/FILTERED_{config.assay}_data.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/FILTERED_PRTB_data.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/plots/LDA_UMAP.png",
+    ]
+    check(lda_outputs == expected_lda_outputs,
+          "lda declared outputs changed (expected 7 incl FILTERED_stats.txt): %r"
+          % (lda_outputs,))
     for out in lda_outputs:
         base = out.rsplit("/", 1)[-1]
         if "{config.assay}" in base:
@@ -511,6 +521,11 @@ def run_static_checks():
         else:
             check('"%s"' % base in lda_src,
                   "lda.R does not write declared output %s" % base)
+    check(re.search(r'prefix\s*=\s*"FILTERED_"', lda_src) is not None,
+          "lda.R missing save_seurat_object prefix FILTERED_")
+    check(re.search(r'assert_safe_output_path\(', lda_src) is not None and
+          re.search(r'clear_output_files\(', lda_src) is not None,
+          "lda.R should use safe output path/cleanup helpers")
     for err in lda_fail_closed_errors(lda_src):
         check(False, err)
     # Self-test: the previously reviewed fail-open pattern must be rejected.
@@ -551,15 +566,19 @@ def run_static_checks():
     vis_block = next((b for b in blocks if rule_name(b) == "visualize"), "")
     vis_outputs = rule_outputs(vis_block)
     vis_src = text("scripts/visualize.R")
-    check(len(vis_outputs) == 2 and all(
-        any(token in out for out in vis_outputs)
-        for token in ("plots/PerturbScore", "plots/PosteriorProbability")),
-        "visualize declared outputs changed: %r" % (vis_outputs,))
+    expected_vis_outputs = [
+        "{config.result_path}/mixscape_seurat/{sample}/plots/PerturbScore",
+        "{config.result_path}/mixscape_seurat/{sample}/plots/PosteriorProbability",
+    ]
+    check(vis_outputs == expected_vis_outputs,
+          "visualize declared outputs changed: %r" % (vis_outputs,))
     for pat in (r'length\(args\)\s*!=\s*7', r'clear_output_directory\(',
                 r'ensure_output_directory\(',
-                r'remove_stale_antibody_plot_dirs\('):
+                r'remove_stale_antibody_plot_dirs\(',
+                r'PlotPerturbScore\(',
+                r'PlotPerturbScore\([\s\S]{0,800}?ggsave_new\('):
         check(re.search(pat, vis_src) is not None,
-              "visualize.R missing required cleanup pattern: %s" % pat)
+              "visualize.R missing required cleanup/plot pattern: %s" % pat)
     check(vis_src.find("clear_output_directory(") < vis_src.find("readRDS("),
           "visualize.R must clear stale plot dirs before reading input/computing")
     check("GetAssayData(" not in vis_src,
@@ -593,10 +612,15 @@ def run_static_checks():
         rtest = rtest_path.read_text(encoding="utf-8")
         for pat in (r"scripts/mixscape\.R", r"scripts/lda\.R",
                     r"scripts/visualize\.R", r"scripts/visualize_antibody\.R",
-                    r"FILTERED_object\.rds", r"expect_success = FALSE",
+                    r"FILTERED_object\.rds", r"FILTERED_stats\.txt",
+                    r"FILTERED_stats\.txt content changed",
+                    r"expect_success = FALSE", r"seed_stale_lda_outputs",
                     r"ncol\(filtered\) == 100L", r"Reductions\(filtered\)",
                     r"expected_guide_counts", r"STAT1\.png",
-                    r"STAT2_batch", r"AB_expression", r"remove stale",
+                    r"STAT1 NP", r"RunMixscape",
+                    r"non-empty STAT1 perturbation plot",
+                    r"STAT2_batch", r"non-empty STAT2 perturbation plots",
+                    r"AB_expression", r"remove stale",
                     r"PosteriorProbability"):
             check(re.search(pat, rtest) is not None,
                   "test/test_mixscape_fixture.R missing assertion: %s" % pat)
@@ -633,6 +657,7 @@ def run_output_checks(args):
                   "default dry-run missing rule instance %s" % inst)
         for tok in ("results/mixscape_seurat/S1/ALL_object.rds",
                     "results/mixscape_seurat/S1/ALL_stats.txt",
+                    "results/mixscape_seurat/S2/FILTERED_stats.txt",
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv",
                     "Rscript scripts/mixscape.R test/fixtures/data/S2.rds",
                     '"SCT"', '"NonTargeting"',

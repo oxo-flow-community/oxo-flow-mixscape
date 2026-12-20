@@ -185,8 +185,9 @@ When an R environment with Seurat is available, `test/run.sh` also runs
 which executes the real `mixscape.R`, `lda.R`, `visualize.R`, and
 `visualize_antibody.R` scripts on the deterministic fixtures and asserts
 numeric/categorical outputs (classification counts, finite PRTB values and LDA
-embeddings, plot files), fail-closed failure paths, and stale-output cleanup
-after changed gene/capture configurations. CI creates the pinned Seurat
+embeddings, plot files) including the mixed KO/NP PlotPerturbScore branch,
+fail-closed failure paths, and stale-output cleanup after changed
+gene/capture configurations. CI creates the pinned Seurat
 4.4.0 R environment from `envs/seurat_mixscape.yaml` so these real R tests run
 explicitly and are not skipped.
 

@@ -70,11 +70,20 @@ lda_args <- function(all_object) {
 declared_lda_outputs <- c(
     "FILTERED_object.rds",
     "FILTERED_metadata.csv",
+    "FILTERED_stats.txt",
     "LDA_data.csv",
     "FILTERED_PRTB_data.csv",
     "FILTERED_SCT_data.csv",
     "plots/LDA_UMAP.png"
 )
+
+seed_stale_lda_outputs <- function(dir) {
+    dir.create(file.path(dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+    for (rel in declared_lda_outputs) {
+        writeLines("stale", file.path(dir, rel))
+    }
+}
+# (used by the fail-closed branch tests below to seed every declared output)
 
 declared_mixscape_outputs <- c(
     "ALL_object.rds",
@@ -203,6 +212,11 @@ for (sample_name in c("S1", "S2")) {
         d <- read.csv(path, check.names = FALSE)
         assert(nrow(d) > 0, sample_name, ": ", rel, " is empty")
     }
+    stats_file <- file.path(sample_dir, "FILTERED_stats.txt")
+    assert(file.exists(stats_file) && file.info(stats_file)$size > 0,
+           sample_name, ": missing/empty FILTERED_stats.txt")
+    assert(identical(readLines(stats_file), c("cells: 100", "features: 60")),
+           sample_name, ": FILTERED_stats.txt content changed")
     meta_rows <- nrow(read.csv(file.path(sample_dir, "FILTERED_metadata.csv"), check.names = FALSE))
     lda_csv <- read.csv(file.path(sample_dir, "LDA_data.csv"), check.names = FALSE, row.names = 1)
     assert(meta_rows == ncol(filtered), sample_name, ": metadata row count mismatch")
@@ -246,7 +260,7 @@ no_ko <- all_objects[["S1"]]
 no_ko$mixscape_class.global <- rep("NonTargeting", ncol(no_ko))
 no_ko_path <- file.path(no_ko_dir, "ALL_object.rds")
 saveRDS(no_ko, no_ko_path)
-writeLines("stale", file.path(no_ko_dir, "FILTERED_object.rds"))
+seed_stale_lda_outputs(no_ko_dir)
 run_rule("scripts/lda.R", lda_args(no_ko_path),
          expect_success = FALSE, expect_pattern = "no perturbed cells")
 for (rel in declared_lda_outputs) {
@@ -262,7 +276,7 @@ no_de <- all_objects[["S1"]]
 no_de$KOcall <- rep("NonTargeting", ncol(no_de))
 no_de_path <- file.path(no_de_dir, "ALL_object.rds")
 saveRDS(no_de, no_de_path)
-writeLines("stale", file.path(no_de_dir, "FILTERED_object.rds"))
+seed_stale_lda_outputs(no_de_dir)
 run_rule("scripts/lda.R", lda_args(no_de_path),
          expect_success = FALSE, expect_pattern = "PrepLDA produced no perturbation projections")
 for (rel in declared_lda_outputs) {
@@ -278,7 +292,7 @@ prep_error <- all_objects[["S1"]]
 prep_error[["PRTB"]] <- NULL
 prep_error_path <- file.path(prep_error_dir, "ALL_object.rds")
 saveRDS(prep_error, prep_error_path)
-writeLines("stale", file.path(prep_error_dir, "FILTERED_object.rds"))
+seed_stale_lda_outputs(prep_error_dir)
 run_rule("scripts/lda.R", lda_args(prep_error_path),
          expect_success = FALSE, expect_pattern = "PRTB")
 for (rel in declared_lda_outputs) {
@@ -353,13 +367,35 @@ viz_rerun_dir <- file.path(work, "visualize-rerun")
 dir.create(viz_rerun_dir, recursive = TRUE, showWarnings = FALSE)
 viz_rerun_path <- file.path(viz_rerun_dir, "ALL_object.rds")
 viz_obj <- all_objects[["S1"]]
+viz_obj$mixscape_class.global <- as.character(viz_obj$mixscape_class.global)
+viz_obj$mixscape_class <- as.character(viz_obj$mixscape_class)
 viz_obj$batch <- rep(c("b1", "b2"), length.out = ncol(viz_obj))
+# Give STAT1 both KO and NP cells (and a matching RunMixscape tool entry for
+# STAT2) so the PlotPerturbScore branch executes before and after the
+# changed-gene rerun instead of being skipped as a homogeneous KO class.
+np_cells <- which(viz_obj$KOcall == "STAT1")[1:5]
+viz_obj$mixscape_class.global[np_cells] <- "NP"
+viz_obj$mixscape_class[np_cells] <- "STAT1 NP"
+viz_obj$mixscape_class_p_ko[np_cells] <- 0.05
+viz_tools <- slot(viz_obj, name = "tools")
+viz_runmix <- viz_tools[["RunMixscape"]]
+viz_runmix[["STAT2"]] <- lapply(viz_runmix[["STAT1"]], function(df) {
+    df$KOcall[df$KOcall == "STAT1"] <- "STAT2"
+    df
+})
+viz_tools[["RunMixscape"]] <- viz_runmix
+slot(viz_obj, name = "tools") <- viz_tools
 saveRDS(viz_obj, viz_rerun_path)
 run_rule("scripts/visualize.R", visualize_args(viz_rerun_path))
 post_dir <- file.path(viz_rerun_dir, "plots", "PosteriorProbability")
 prtb_dir <- file.path(viz_rerun_dir, "plots", "PerturbScore")
 assert(any(grepl("^STAT1.*\\.png$", basename(plot_files(post_dir)))),
        "visualize rerun baseline did not produce STAT1 posterior plot")
+prtb_plots <- plot_files(prtb_dir)
+assert(length(prtb_plots) >= 1L &&
+       any(grepl("^STAT1.*\\.png$", basename(prtb_plots))) &&
+       all(file.info(prtb_plots)$size > 0),
+       "visualize rerun baseline did not produce non-empty STAT1 perturbation plot")
 writeLines("stale", file.path(post_dir, "STALE.png"))
 writeLines("stale", file.path(prtb_dir, "STALE.png"))
 dir.create(file.path(viz_rerun_dir, "plots", "AB_expression"), recursive = TRUE)
@@ -367,6 +403,7 @@ writeLines("stale", file.path(viz_rerun_dir, "plots", "AB_expression", "STALE.pn
 
 viz_obj2 <- viz_obj
 viz_obj2$KOcall[viz_obj2$KOcall == "STAT1"] <- "STAT2"
+viz_obj2$mixscape_class <- sub("^STAT1 ", "STAT2 ", viz_obj2$mixscape_class)
 saveRDS(viz_obj2, viz_rerun_path)
 run_rule("scripts/visualize.R",
          visualize_args(viz_rerun_path, cps_split = "batch",
@@ -385,7 +422,12 @@ assert(any(grepl("^STAT2.*\\.png$", basename(post_plots2))),
        "visualize changed-gene rerun did not produce STAT2 posterior plot")
 assert(any(grepl("^STAT2_batch\\.png$", basename(post_plots2))),
        "visualize split_by loop did not produce STAT2_batch.png")
-cat("visualize stale cleanup OK: changed gene/split config\n")
+prtb_plots2 <- plot_files(prtb_dir)
+assert(any(grepl("^STAT2.*\\.png$", basename(prtb_plots2))) &&
+       any(grepl("^STAT2_batch\\.png$", basename(prtb_plots2))) &&
+       all(file.info(prtb_plots2)$size > 0),
+       "visualize changed-gene rerun did not produce non-empty STAT2 perturbation plots")
+cat("visualize PlotPerturbScore/stale cleanup OK: changed gene/split config\n")
 
 # ---- real optional antibody branch (gated visualize_antibody script) -------
 ab_dir <- file.path(work, "antibody")

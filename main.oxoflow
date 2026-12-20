@@ -90,6 +90,7 @@ input = ["{config.result_path}/mixscape_seurat/{sample}/ALL_object.rds"]
 output = [
     "{config.result_path}/mixscape_seurat/{sample}/FILTERED_object.rds",
     "{config.result_path}/mixscape_seurat/{sample}/FILTERED_metadata.csv",
+    "{config.result_path}/mixscape_seurat/{sample}/FILTERED_stats.txt",
     "{config.result_path}/mixscape_seurat/{sample}/LDA_data.csv",
     "{config.result_path}/mixscape_seurat/{sample}/FILTERED_{config.assay}_data.csv",
     "{config.result_path}/mixscape_seurat/{sample}/FILTERED_PRTB_data.csv",
@@ -111,7 +112,7 @@ conda = "envs/seurat_lda.yaml"
 # ---------------------------------------------------------------------------
 [[rules]]
 name = "visualize"
-description = "Plot perturbation scores (density), posterior probabilities (violin) and optional antibody expression (violin)"
+description = "Plot perturbation scores (density) and posterior probabilities (violin)"
 input = ["{config.result_path}/mixscape_seurat/{sample}/ALL_object.rds"]
 output = [
     "{config.result_path}/mixscape_seurat/{sample}/plots/PerturbScore",
