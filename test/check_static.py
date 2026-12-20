@@ -98,6 +98,16 @@ def rule_name(block):
     return m.group(1) if m else None
 
 
+def rule_outputs(block):
+    m = re.search(r"(?ms)^output\s*=\s*\[(.*?)\]", block)
+    return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+
+
+def rule_when(block):
+    m = re.search(r"(?m)^when\s*=\s*['\"](.*?)['\"]\s*$", block)
+    return m.group(1) if m else None
+
+
 def unescape_toml(s):
     return s.replace('\\"', '"').replace("\\\\", "\\")
 
@@ -199,7 +209,7 @@ def run_static_checks():
     meta = json.loads(text("metadata.json"))
 
     # ---- metadata / scope consistency --------------------------------
-    check(len(blocks) == 7, "expected 7 rules in main.oxoflow, found %d" % len(blocks))
+    check(len(blocks) == 8, "expected 8 rules in main.oxoflow, found %d" % len(blocks))
     check(meta.get("rule_count") == len(names),
           "metadata rule_count %r != actual rule count %d" % (meta.get("rule_count"), len(names)))
     check(meta.get("scope") == names,
@@ -365,7 +375,7 @@ def run_static_checks():
                   "config_export passes %d args to export_config.py (expected %d)"
                   % (nargs, len(tuple_names) + 1))
 
-    for name in ("mixscape", "lda", "visualize"):
+    for name in ("mixscape", "lda", "visualize", "visualize_antibody"):
         check(name in r_contracts,
               "R positional-argument contract did not cover rule %s (parsed %r)"
               % (name, sorted(r_contracts)))
@@ -375,10 +385,18 @@ def run_static_checks():
     if "lda" in r_contracts:
         check(r_contracts["lda"][1] == 7,
               "lda command should pass 7 args, got %d" % r_contracts["lda"][1])
+    if "visualize" in r_contracts:
+        check(r_contracts["visualize"][1] == 7,
+              "visualize command should pass 7 args, got %d" % r_contracts["visualize"][1])
+    if "visualize_antibody" in r_contracts:
+        check(r_contracts["visualize_antibody"][1] == 4,
+              "visualize_antibody command should pass 4 args, got %d"
+              % r_contracts["visualize_antibody"][1])
 
     # Self-test: the reviewed contract mutations must be rejected.
     for name, old, new in (("mixscape", "args[18]", "args[19]"),
-                           ("lda", "args[7]", "args[8]")):
+                           ("lda", "args[7]", "args[8]"),
+                           ("visualize_antibody", "args[4]", "args[5]")):
         if name not in r_contracts:
             continue
         script, nargs, rsrc = r_contracts[name]
@@ -448,7 +466,12 @@ def run_static_checks():
           "S1.rds and S2.rds are identical")
 
     # ---- README / docs claims -----------------------------------------
-    check("7 rules" in readme, "README no longer states the 7-rule DAG")
+    check("8 rules" in readme, "README no longer states the 8-rule port DAG")
+    check("7 rules" in readme, "README no longer states the upstream 7-rule DAG")
+    check("visualize_antibody" in readme,
+          "README no longer documents the gated visualize_antibody rule")
+    check("not a declared rule output" not in readme,
+          "README still says the antibody output is undeclared")
     check('default `"SCT"`' in readme, "README no longer documents default assay SCT")
     check(config["assay"] == "SCT", "config assay is not SCT")
     check('upstream default `"AB"`' in readme,
@@ -463,7 +486,8 @@ def run_static_checks():
     for pat in (r"\|\|\s*true", r"\btouch\s", r";\s*exit\s+0"):
         check(re.search(pat, src) is None,
               "main.oxoflow contains a masked/fail-open pattern %r" % pat)
-    for rel in ("scripts/mixscape.R", "scripts/lda.R", "scripts/visualize.R"):
+    for rel in ("scripts/mixscape.R", "scripts/lda.R", "scripts/visualize.R",
+                "scripts/visualize_antibody.R"):
         s = text_if_exists(rel)
         check(s is not None, "%s missing" % rel)
         if s is None:
@@ -498,20 +522,97 @@ def run_static_checks():
     check(bool(lda_fail_closed_errors(fail_open)),
           "fail-closed mutation self-test failed to reject empty/exit-0 pattern")
 
-    # ---- real Mixscape/LDA fixture integration test --------------------
+    # ---- Mixscape / visualize outputs and stale-output cleanup --------
+    mix_block = next((b for b in blocks if rule_name(b) == "mixscape"), "")
+    mix_outputs = rule_outputs(mix_block)
+    mix_src = text("scripts/mixscape.R")
+    expected_mix_outputs = [
+        "{config.result_path}/mixscape_seurat/{sample}/ALL_object.rds",
+        "{config.result_path}/mixscape_seurat/{sample}/ALL_metadata.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/ALL_stats.txt",
+        "{config.result_path}/mixscape_seurat/{sample}/ALL_PRTB_data.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/mixscape_stats.csv",
+        "{config.result_path}/mixscape_seurat/{sample}/plots/stats",
+    ]
+    check(mix_outputs == expected_mix_outputs,
+          "mixscape declared outputs changed: %r" % (mix_outputs,))
+    for pat in (r'length\(args\)\s*!=\s*18', r'clear_output_files\(',
+                r'clear_output_directory\(', r'ensure_output_directory\(',
+                r'prefix\s*=\s*"ALL_"',
+                r'"ALL_metadata\.csv"', r'"ALL_stats\.txt"',
+                r'"ALL_PRTB_data\.csv"', r'"mixscape_stats\.csv"',
+                r'"stats"'):
+        check(re.search(pat, mix_src) is not None,
+              "mixscape.R missing required output/cleanup pattern: %s" % pat)
+    check(mix_src.find("clear_output_files(") < mix_src.find("readRDS(") and
+          mix_src.find("clear_output_directory(") < mix_src.find("readRDS("),
+          "mixscape.R must clear stale outputs before reading input/computing")
+
+    vis_block = next((b for b in blocks if rule_name(b) == "visualize"), "")
+    vis_outputs = rule_outputs(vis_block)
+    vis_src = text("scripts/visualize.R")
+    check(len(vis_outputs) == 2 and all(
+        any(token in out for out in vis_outputs)
+        for token in ("plots/PerturbScore", "plots/PosteriorProbability")),
+        "visualize declared outputs changed: %r" % (vis_outputs,))
+    for pat in (r'length\(args\)\s*!=\s*7', r'clear_output_directory\(',
+                r'ensure_output_directory\(',
+                r'remove_stale_antibody_plot_dirs\('):
+        check(re.search(pat, vis_src) is not None,
+              "visualize.R missing required cleanup pattern: %s" % pat)
+    check(vis_src.find("clear_output_directory(") < vis_src.find("readRDS("),
+          "visualize.R must clear stale plot dirs before reading input/computing")
+    check("GetAssayData(" not in vis_src,
+          "visualize.R still contains the optional antibody expression block")
+
+    ab_block = next((b for b in blocks if rule_name(b) == "visualize_antibody"), "")
+    ab_when = rule_when(ab_block)
+    check(ab_when is not None and "config.antibody_capture" in ab_when and "!=" in ab_when,
+          "visualize_antibody must be gated on config.antibody_capture: %r" % ab_when)
+    ab_outputs = rule_outputs(ab_block)
+    check(ab_outputs == [
+        "{config.result_path}/mixscape_seurat/{sample}/plots/{config.antibody_capture}_expression"
+    ], "visualize_antibody output is not the declared capture-specific dir: %r" % ab_outputs)
+    ab_src = text("scripts/visualize_antibody.R")
+    for pat in (r'length\(args\)\s*!=\s*4', r'clear_output_directory\(',
+                r'ensure_output_directory\(',
+                r'remove_stale_antibody_plot_dirs\(',
+                r'GetAssayData\(', r'"mixscape_class\.global"', r'not present'):
+        check(re.search(pat, ab_src) is not None,
+              "visualize_antibody.R missing required pattern: %s" % pat)
+    check(ab_src.find("clear_output_directory(") < ab_src.find("readRDS("),
+          "visualize_antibody.R must clear stale plots before reading input/computing")
+
+    # ---- real Mixscape/LDA/visualize fixture integration test ----------
     rtest_path = ROOT / "test/test_mixscape_fixture.R"
+    cleanup_test_path = ROOT / "test/test_cleanup.R"
     check(rtest_path.is_file(),
-          "real Mixscape/LDA fixture integration test missing")
+          "real Mixscape/LDA/visualize fixture integration test missing")
+    check(cleanup_test_path.is_file(), "test/test_cleanup.R missing")
     if rtest_path.is_file():
         rtest = rtest_path.read_text(encoding="utf-8")
         for pat in (r"scripts/mixscape\.R", r"scripts/lda\.R",
+                    r"scripts/visualize\.R", r"scripts/visualize_antibody\.R",
                     r"FILTERED_object\.rds", r"expect_success = FALSE",
-                    r"ncol\(filtered\) > 0", r"Reductions\(filtered\)"):
+                    r"ncol\(filtered\) == 100L", r"Reductions\(filtered\)",
+                    r"expected_guide_counts", r"STAT1\.png",
+                    r"STAT2_batch", r"AB_expression", r"remove stale",
+                    r"PosteriorProbability"):
             check(re.search(pat, rtest) is not None,
                   "test/test_mixscape_fixture.R missing assertion: %s" % pat)
     run_sh = text("test/run.sh")
     check("test_mixscape_fixture.R" in run_sh,
-          "test/run.sh does not invoke real Mixscape/LDA fixture test")
+          "test/run.sh does not invoke real Mixscape/LDA/visualize fixture test")
+    check("test_cleanup.R" in run_sh,
+          "test/run.sh does not invoke cleanup helper test")
+    ci = text(".github/workflows/ci.yml")
+    for pat in (r"mamba-org/setup-micromamba",
+                r"environment-file:\s*envs/seurat_mixscape\.yaml",
+                r"environment-name:\s*seurat-mixscape",
+                r"shell:\s*bash -el \{0\}",
+                r"\./test/run\.sh"):
+        check(re.search(pat, ci) is not None,
+              "CI workflow missing pinned Seurat env/test pattern: %s" % pat)
     check("written as empty results" not in readme,
           "README still claims LDA emits empty success results")
 
@@ -531,12 +632,19 @@ def run_output_checks(args):
             check(re.search(r"\b%s\b" % re.escape(inst), out) is not None,
                   "default dry-run missing rule instance %s" % inst)
         for tok in ("results/mixscape_seurat/S1/ALL_object.rds",
+                    "results/mixscape_seurat/S1/ALL_stats.txt",
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv",
                     "Rscript scripts/mixscape.R test/fixtures/data/S2.rds",
                     '"SCT"', '"NonTargeting"',
                     "cp test/fixtures/annotation.csv results/mixscape_seurat/configs/myCROPseq_annot.csv",
                     "conda env export > results/mixscape_seurat/envs/seurat_mixscape.yaml"):
             check(tok in out, "default dry-run missing expanded token %r" % tok)
+        check(not re.search(r"visualize_antibody_cohort_S1\s+\[run:", out),
+              "default dry-run unexpectedly runs gated visualize_antibody rule")
+        check(re.search(
+            r"visualize_antibody_cohort_S1\s+\[skip: when condition false\]",
+            out) is not None,
+            "default dry-run does not show visualize_antibody gated off")
         check(not unresolved_placeholders(out),
               "unresolved placeholders in default dry-run: %r" % unresolved_placeholders(out))
 
@@ -571,6 +679,27 @@ def run_output_checks(args):
         check(not unresolved_placeholders(out),
               "unresolved placeholders in override dry-run: %r" % unresolved_placeholders(out))
 
+    if args.dry_run_antibody:
+        out = Path(args.dry_run_antibody).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 8,
+              "antibody-enabled dry-run should have 8 run instances, got %r"
+              % plan_count(out))
+        for inst in ("mixscape_cohort_S1", "lda_cohort_S1",
+                     "visualize_cohort_S1", "visualize_antibody_cohort_S1",
+                     "env_export_mixscape", "env_export_lda",
+                     "config_export", "annot_export"):
+            check(re.search(r"\b%s\b" % re.escape(inst), out) is not None,
+                  "antibody dry-run missing rule instance %s" % inst)
+        check("visualize_antibody_cohort_S2" not in out,
+              "antibody dry-run with first:1 expanded S2 gated rule")
+        check("results/mixscape_seurat/S1/plots/AB_expression" in out,
+              "antibody dry-run missing declared AB_expression output path")
+        check(re.search(r"visualize_antibody_cohort_S1\s+\[run:", out) is not None,
+              "antibody dry-run did not enable gated visualize_antibody rule")
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in antibody dry-run: %r"
+              % unresolved_placeholders(out))
+
     if args.debug:
         out = Path(args.debug).read_text(encoding="utf-8", errors="replace")
         for inst in ("mixscape_cohort_S1", "mixscape_cohort_S2",
@@ -593,6 +722,7 @@ def main():
     parser.add_argument("--dry-run-all")
     parser.add_argument("--dry-run-first")
     parser.add_argument("--dry-run-override")
+    parser.add_argument("--dry-run-antibody")
     parser.add_argument("--debug")
     args = parser.parse_args()
 

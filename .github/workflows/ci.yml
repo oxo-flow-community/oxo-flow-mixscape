@@ -7,7 +7,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -19,5 +19,20 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
-      - name: Validate, lint, dry-run
+      - name: Create pinned Seurat 4.4.0 R environment
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-file: envs/seurat_mixscape.yaml
+          environment-name: seurat-mixscape
+          condarc: |
+            channels:
+              - conda-forge
+              - bioconda
+              - nodefaults
+            channel_priority: strict
+          cache-environment: true
+          post-cleanup: all
+
+      - name: Validate, lint, dry-run, static and real R tests
+        shell: bash -el {0}
         run: ./test/run.sh

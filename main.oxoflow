@@ -64,6 +64,7 @@ input = ["{config.data_dir}/{sample}.rds"]
 output = [
     "{config.result_path}/mixscape_seurat/{sample}/ALL_object.rds",
     "{config.result_path}/mixscape_seurat/{sample}/ALL_metadata.csv",
+    "{config.result_path}/mixscape_seurat/{sample}/ALL_stats.txt",
     "{config.result_path}/mixscape_seurat/{sample}/ALL_PRTB_data.csv",
     "{config.result_path}/mixscape_seurat/{sample}/mixscape_stats.csv",
     "{config.result_path}/mixscape_seurat/{sample}/plots/stats",
@@ -117,6 +118,26 @@ output = [
     "{config.result_path}/mixscape_seurat/{sample}/plots/PosteriorProbability",
 ]
 script = "scripts/visualize.R {input[0]} \"{config.gene_col}\" \"{config.nt_term}\" \"{config.prtb_type}\" \"{config.cps_split_by_col}\" \"{config.mixscape_split_by_col}\" \"{config.antibody_capture}\""
+
+[rules.resources]
+threads = 1
+memory = "32000M"
+
+[rules.environment]
+conda = "envs/seurat_mixscape.yaml"
+
+# ---------------------------------------------------------------------------
+# Optional antibody-expression visualization (gated branch of upstream
+# `visualize`; split into its own rule so the conditional output directory is
+# declared and cleaned like every other rule output)
+# ---------------------------------------------------------------------------
+[[rules]]
+name = "visualize_antibody"
+description = "Plot optional antibody (CITE-seq) expression violin plots when antibody_capture is configured"
+when = 'config.antibody_capture != ""'
+input = ["{config.result_path}/mixscape_seurat/{sample}/ALL_object.rds"]
+output = ["{config.result_path}/mixscape_seurat/{sample}/plots/{config.antibody_capture}_expression"]
+script = "scripts/visualize_antibody.R {input[0]} \"{config.gene_col}\" \"{config.nt_term}\" \"{config.antibody_capture}\""
 
 [rules.resources]
 threads = 1
