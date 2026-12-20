@@ -30,9 +30,17 @@ source("scripts/utils.R")
 #   17 RunMixscape.prtb_type
 #   18 MixscapeLDA.npcs
 args <- commandArgs(TRUE)
+if (length(args) != 18) {
+    stop("expected 18 positional arguments: <input.rds> <ALL_object.rds> <assay> ",
+         "<variable_features_only> <grna_split_symbol> <grna_col> <gene_col> ",
+         "<nt_term> <n_neighbors> <ndims> <cps_split_by_col> <fine_mode> ",
+         "<lfc_th> <mixscape_split_by_col> <min_de_genes> <min_cells> ",
+         "<prtb_type> <lda_npcs>; got ", length(args))
+}
 filtered_object_path <- args[1]
 mixscape_object_path <- args[2]
 sample_dir <- dirname(mixscape_object_path)
+assert_safe_output_path(sample_dir, "sample result directory")
 
 # parameters
 assay <- args[3]
@@ -57,9 +65,21 @@ runMixscape_params <- list(
 npcs <- max(calcPerturbSig_params[["ndims"]], as.integer(args[18]))
 
 # outputs (same names as upstream; derived from the sample result dir)
-stat_plots_path <- file.path(sample_dir, "plots", "stats")
+metadata_path <- file.path(sample_dir, "ALL_metadata.csv")
+stats_path <- file.path(sample_dir, "ALL_stats.txt")
 prtb_data_path <- file.path(sample_dir, "ALL_PRTB_data.csv")
 mixscape_stats_path <- file.path(sample_dir, "mixscape_stats.csv")
+stat_plots_path <- file.path(sample_dir, "plots", "stats")
+
+# Fail closed on reruns: clear every rule-scoped output (files and the
+# per-gene stats plot directory) before recomputing so a failed rerun or a
+# changed gene set cannot leave stale scientific results that look current.
+clear_output_files(
+    c(mixscape_object_path, metadata_path, stats_path, prtb_data_path,
+      mixscape_stats_path),
+    label = "mixscape outputs"
+)
+clear_output_directory(stat_plots_path, label = "mixscape stats plot directory")
 
 if (calcPerturbSig_params[["split_by_col"]]==''){
     perturbSig_split_by <- NULL
@@ -71,11 +91,6 @@ if (runMixscape_params[["split_by_col"]]==''){
     mixscape_split_by <- NULL
 }else{
     mixscape_split_by <- runMixscape_params[["split_by_col"]]
-}
-
-# make directories if not exist
-if (!dir.exists(stat_plots_path)){
-        dir.create(stat_plots_path, recursive = TRUE)
 }
 
 ### load filtered data
@@ -155,6 +170,7 @@ data <- RunMixscape(
 
 ### Plot Mixscape Statistics
 print("Plot Mixscape statistics")
+ensure_output_directory(stat_plots_path, label = "mixscape stats plot directory")
 
 # Calculate percentage of KO cells for all target gene classes.
 stat_table <- table(data$mixscape_class.global, unlist(data[[calcPerturbSig_params[["grna_col"]]]]))

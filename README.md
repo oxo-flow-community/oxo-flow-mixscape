@@ -66,14 +66,16 @@ git clone https://github.com/oxo-flow-community/oxo-flow-mixscape.git
   `test/fixtures/annotation.csv`).
 - Optional: a 10X `Antibody_Capture` assay named `AB` if you want the
   antibody-expression violin plots (`antibody_capture` config; set to `""`
-  to disable).
+  to disable). When configured, the gated `visualize_antibody` rule runs and
+  declares `plots/{antibody_capture}_expression` as its output.
 
 **Compute:**
 
 - The `mixscape` rule needs up to 8 CPUs (upstream `8 * threads`) and
-  32000 MB (32 GB) of memory; `lda` and `visualize` need 1 CPU and 32 GB
-  each (upstream `threads`); the export rules need 1 CPU and 1 GB. Use
-  `oxo-flow run -j N` to control parallelism.
+  32000 MB (32 GB) of memory; `lda`, `visualize`, and the gated
+  `visualize_antibody` rule need 1 CPU and 32 GB each (upstream `threads`);
+  the export rules need 1 CPU and 1 GB. Use `oxo-flow run -j N` to control
+  parallelism.
 
 **Tool delivery:**
 
@@ -120,20 +122,25 @@ Default-parameters main execution path only. The upstream annotation CSV maps
 each sample name to the path of its processed Seurat object; the port reads
 the same per-sample `.rds` inputs from `{config.data_dir}/{sample}.rds` and
 writes all results under `{config.result_path}/mixscape_seurat/` with the
-upstream file names.
+upstream file names. The port exposes 8 rules (upstream DAG: 7 rules): the
+optional antibody-expression block of upstream `visualize` is split into the
+gated `visualize_antibody` rule so its conditional output directory is
+declared and cleaned like every other rule output; it is skipped by default
+(`antibody_capture = ""`).
 
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
-| `mixscape` | `mixscape` | Seurat 4.4.0 (r-seurat) | identical R script logic (CalcPerturbSig, RunMixscape, stats plots, ALL_* outputs); `snakemake@` I/O/config access replaced with CLI args. Threads 8 = upstream `8 * threads` (threads=1), mem 32000 MB. |
+| `mixscape` | `mixscape` | Seurat 4.4.0 (r-seurat) | identical R script logic (CalcPerturbSig, RunMixscape, stats plots, ALL_* outputs); `snakemake@` I/O/config access replaced with CLI args. Threads 8 = upstream `8 * threads` (threads=1), mem 32000 MB. Rule-scoped outputs (including `ALL_stats.txt` and `plots/stats`) are cleared before every run so failed reruns or changed gene sets cannot leave stale files. |
 | `lda` | `lda` | Seurat 4.4.0 (r-seurat) | same LDA/UMAP/FILTERED_* outputs via `PrepLDA`/`RunLDA` (with `lfc_th` forwarded; supports 1-D LDA for single perturbations). Fail-closed: missing perturbed/non-targeting cells, fewer than `npcs+1` significant DE genes, or `PrepLDA`/`RunLDA` errors exit nonzero after clearing stale outputs rather than writing empty placeholder results (upstream has no empty-result path either). |
-| `visualize` | `visualize` | Seurat 4.4.0 (r-seurat) | identical R script logic (PerturbScore, PosteriorProbability, optional `{Antibody_Capture}_expression` violin plots). The antibody-expression plot dir is produced by the script (same guard as upstream) but is not a declared rule output — oxo-flow cannot declare conditionally-enabled outputs. |
+| `visualize` | `visualize` | Seurat 4.4.0 (r-seurat) | identical R script logic for PerturbScore and PosteriorProbability plots. `plots/PerturbScore` and `plots/PosteriorProbability` are cleared before every run; stale `*_expression` directories from a previous capture configuration are removed while the active capture is left to its gated rule. |
+| `visualize` (optional antibody block) | `visualize_antibody` | Seurat 4.4.0 (r-seurat) | gated by `when = 'config.antibody_capture != ""'`; produces the same `plots/{Antibody_Capture}_expression` violin plots, now a declared rule output cleared before every run. Skipped when `antibody_capture` is empty (port default). |
 | `env_export` | `env_export_mixscape`, `env_export_lda` | conda (user's install) | upstream's single rule with an `{env}` wildcard split into two explicit rules (environments cannot be wildcarded); `conda env export > {output}` verbatim. `conda` itself is unpinned, exactly as upstream. The export is a snapshot of the host-resolved environment (builds/URLs included), so it varies by resolver/host rather than being a portable lockfile. |
 | `config_export` | `config_export` | pyyaml 6.0.1 | upstream `run:` block (`yaml.dump(config)`) ported to `scripts/export_config.py`; runtime config values passed as CLI args. pyyaml pinned at port time (2026-08-15) — upstream relied on the unpinned Snakemake runtime env. |
 | `annot_export` | `annot_export` | — | `cp {input} {output}` verbatim. |
 | `all` (target) | — | — | not ported: oxo-flow's target is implicit (all rules are targets). |
 | demultiplexing | — | — | not ported: not present at v2.0.3 — the Snakefile includes only `common`/`mixscape`/`visualize`/`envs_export` (DAG: 7 rules); pre-processing lives in the separate [epigen/scrnaseq_processing_seurat](https://github.com/epigen/scrnaseq_processing_seurat) module (upstream README §Resources). |
 | scdna | — | — | not ported: not present at v2.0.3 (zero references in the repo); single-cell DNA is a separate MrBiomics recipe domain, not a mixscape_seurat module. |
-| normalization (QC/normalization/integration) | — | — | not ported: no QC/normalization/integration rule at v2.0.3; the input is a processed Seurat object (upstream delegates processing to `scrnaseq_processing_seurat`). The in-script `NormalizeData` fallbacks (`mixscape.R`, `visualize.R`) are ported. |
+| normalization (QC/normalization/integration) | — | — | not ported: no QC/normalization/integration rule at v2.0.3; the input is a processed Seurat object (upstream delegates processing to `scrnaseq_processing_seurat`). The in-script `NormalizeData` fallbacks (`mixscape.R`, `visualize.R`, `visualize_antibody.R`) are ported. |
 | differential_test (perturbation DE) | — | — | not ported: no DE rule at v2.0.3; the per-gene DE runs inside `Seurat::RunMixscape` (`min_de_genes` / `lfc_th` config, both ported); the separate downstream DE module is [epigen/dea_seurat](https://github.com/epigen/dea_seurat). |
 
 Other deviations: (1) sample input paths come from the `{config.data_dir}`
@@ -143,10 +150,13 @@ nested config keys (`CalcPerturbSig.*`, `RunMixscape.*`, `MixscapeLDA.npcs`,
 `Antibody_Capture`) are flattened in `[config]` — values identical; defaults
 identical except `antibody_capture` (port default `""` = disabled, because the
 bundled fixtures carry no CITE-seq assay; upstream default `"AB"` — set
-`antibody_capture = "AB"` for the upstream behavior); (3) `test/fixtures/*.rds` are tiny synthetic Seurat objects generated with the pinned Seurat 4.4.0 environment by `test/fixtures/make_fixtures.R`; they carry a 20-gene STAT1 signature so the real `mixscape` and `lda` paths (including non-empty `FILTERED_*` outputs and a real `FILTERED_object.rds`) are exercised deterministically. They validate the pipeline path only and are not biological benchmarks; (4) the `snakemake@` object access in the R scripts is
+`antibody_capture = "AB"` for the upstream behavior); (3) `test/fixtures/*.rds` are tiny synthetic Seurat objects generated with the pinned Seurat 4.4.0 environment by `test/fixtures/make_fixtures.R`; they carry a 20-gene STAT1 signature so the real `mixscape`, `lda`, and `visualize` paths (including non-empty `FILTERED_*` outputs, a real `FILTERED_object.rds`, and per-gene plots) are exercised deterministically. They validate the pipeline path only and are not biological benchmarks; (4) the `snakemake@` object access in the R scripts is
 replaced with positional CLI args (the ported scripts document the arg
 order); (5) a commented-out draft plotting block in upstream `mixscape.R`
-was dropped.
+was dropped; (6) the conditional antibody-expression block of upstream
+`visualize` is split into the gated `visualize_antibody` rule so its output
+directory is declared, and `visualize.R` removes stale `*_expression`
+directories when the configured capture changes or is disabled.
 
 ### Real data limitations
 
@@ -167,15 +177,19 @@ bash test/run.sh   # validate + lint + dry-run + debug + offline regression chec
 ```
 
 `test/check_static.py` (stdlib-only Python 3.6+) adds offline assertions for
-metadata/scope consistency, config and script-argument expansion, fixture
-integrity (Seurat object metadata/guides/assay), env pin coverage, and
-fail-closed output handling. When an R environment with Seurat is available,
-`test/run.sh` also runs `test/test_mixscape_fixture.R`, which executes the real
-`mixscape.R` and `lda.R` scripts on both deterministic fixtures and asserts
-non-empty `FILTERED_object.rds` (with an `lda` reduction) and matrices, then
-verifies the fail-closed paths exit nonzero and leave no outputs. In CI
-without Seurat the R step is skipped with an explicit message; the static
-checks still run.
+metadata/scope consistency, config and script-argument expansion, the gated
+`visualize_antibody` branch, fixture integrity (Seurat object
+metadata/guides/assay), env pin coverage, and fail-closed output handling.
+When an R environment with Seurat is available, `test/run.sh` also runs
+`test/test_cleanup.R` (cleanup helpers) and `test/test_mixscape_fixture.R`,
+which executes the real `mixscape.R`, `lda.R`, `visualize.R`, and
+`visualize_antibody.R` scripts on the deterministic fixtures and asserts
+numeric/categorical outputs (classification counts, finite PRTB values and LDA
+embeddings, plot files) including the mixed KO/NP PlotPerturbScore branch,
+fail-closed failure paths, and stale-output cleanup after changed
+gene/capture configurations. CI creates the pinned Seurat
+4.4.0 R environment from `envs/seurat_mixscape.yaml` so these real R tests run
+explicitly and are not skipped.
 
 ## License
 

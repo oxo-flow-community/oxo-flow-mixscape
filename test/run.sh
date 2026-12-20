@@ -31,6 +31,11 @@ echo "==> dry-run with overridden config (parameter expansion)"
     > "$TMP/dry-run-override.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-run-override.txt"
 
+echo "==> dry-run with antibody_capture enabled (gated rule)"
+"$OXO" dry-run main.oxoflow --samples first:1 antibody_capture=AB \
+    > "$TMP/dry-run-antibody.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-antibody.txt"
+
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow > "$TMP/debug.txt" 2>&1
 if grep -q '{sample}' "$TMP/debug.txt"; then
@@ -43,15 +48,24 @@ echo "==> offline static regression checks (metadata, config/args, fixtures, env
     --dry-run-all "$TMP/dry-run-all.txt" \
     --dry-run-first "$TMP/dry-run-first.txt" \
     --dry-run-override "$TMP/dry-run-override.txt" \
+    --dry-run-antibody "$TMP/dry-run-antibody.txt" \
     --debug "$TMP/debug.txt"
 
 RSCRIPT_BIN=${RSCRIPT:-Rscript}
 if command -v "$RSCRIPT_BIN" >/dev/null 2>&1 && \
+   "$RSCRIPT_BIN" -e 'quit(status = if (requireNamespace("data.table", quietly = TRUE) && requireNamespace("ggplot2", quietly = TRUE)) 0 else 1)' >/dev/null 2>&1; then
+    echo "==> cleanup helper tests (rule-scoped stale output clearing)"
+    "$RSCRIPT_BIN" test/test_cleanup.R
+else
+    echo "==> cleanup helper tests skipped (R data.table/ggplot2 not available)"
+fi
+
+if command -v "$RSCRIPT_BIN" >/dev/null 2>&1 && \
    "$RSCRIPT_BIN" -e 'quit(status = if (requireNamespace("Seurat", quietly = TRUE)) 0 else 1)' >/dev/null 2>&1; then
-    echo "==> live Mixscape/LDA fixture test (real Seurat path)"
+    echo "==> live Mixscape/LDA/visualize fixture test (real Seurat path)"
     "$RSCRIPT_BIN" test/test_mixscape_fixture.R
 else
-    echo "==> live Mixscape/LDA fixture test skipped (Seurat R env not available)"
+    echo "==> live Mixscape/LDA/visualize fixture test skipped (Seurat R env not available)"
 fi
 
 echo "PASS"

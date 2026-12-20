@@ -18,10 +18,16 @@ source("scripts/utils.R")
 #   4  RunMixscape.prtb_type
 #   5  CalcPerturbSig.split_by_col
 #   6  RunMixscape.split_by_col
-#   7  Antibody_Capture ("" disables the antibody-expression block)
+#   7  Antibody_Capture ("" disables antibody plots; used for stale-dir cleanup)
 args <- commandArgs(TRUE)
+if (length(args) != 7) {
+    stop("expected 7 positional arguments: <ALL_object.rds> <gene_col> ",
+         "<nt_term> <prtb_type> <cps_split_by_col> <mixscape_split_by_col> ",
+         "<antibody_capture>; got ", length(args))
+}
 mixscape_object_path <- args[1]
 sample_dir <- dirname(mixscape_object_path)
+assert_safe_output_path(sample_dir, "sample result directory")
 
 # parameters
 calcPerturbSig_params <- list(
@@ -36,18 +42,24 @@ runMixscape_params <- list(
 antibody_capture_flag <- args[7]
 
 # outputs (same names as upstream; derived from the sample result dir)
-prtb_score_plot_path <- file.path(sample_dir, "plots", "PerturbScore")
-post_prob_plot_path <- file.path(sample_dir, "plots", "PosteriorProbability")
-ab_expr_plot_path <- file.path(sample_dir, "plots", paste0(antibody_capture_flag, "_expression"))
+plots_dir <- file.path(sample_dir, "plots")
+assert_safe_output_path(plots_dir, "plots directory")
+prtb_score_plot_path <- file.path(plots_dir, "PerturbScore")
+post_prob_plot_path <- file.path(plots_dir, "PosteriorProbability")
 
-# make plot directories
-dir.create(post_prob_plot_path, recursive = TRUE)
-dir.create(prtb_score_plot_path, recursive = TRUE)
-if (antibody_capture_flag != "") dir.create(ab_expr_plot_path, recursive = TRUE)
+# Clear stale plot directories before recomputing. A failed rerun or a
+# changed gene/split configuration must not leave old per-gene PNGs behind.
+# Optional antibody-expression directories are owned by the gated
+# visualize_antibody rule; remove directories from a previous capture config.
+clear_output_directory(prtb_score_plot_path, label = "PerturbScore plot directory")
+clear_output_directory(post_prob_plot_path, label = "PosteriorProbability plot directory")
+remove_stale_antibody_plot_dirs(plots_dir, antibody_capture_flag)
 
 ### load mixscape data
 data <- readRDS(file = file.path(mixscape_object_path))
 Idents(data) <- "mixscape_class"
+ensure_output_directory(prtb_score_plot_path, label = "PerturbScore plot directory")
+ensure_output_directory(post_prob_plot_path, label = "PosteriorProbability plot directory")
 
 ### Visualize Mixscape analysis results
 
@@ -138,56 +150,5 @@ for (split_by in c("default", calcPerturbSig_params[["split_by_col"]], runMixsca
                width=width,
                height=height)
 
-    }
-}
-
-# check if antibody_capture_flag is present
-if (antibody_capture_flag != ""){
-
-    # check if data is normalized, if not normalize the data
-    if (all(GetAssayData(object = data, slot = "counts", assay = antibody_capture_flag) == GetAssayData(object = data, slot = "data", assay = antibody_capture_flag))){
-        data <- NormalizeData(data, normalization.method = "CLR", margin = 2, assay = antibody_capture_flag)
-    }
-
-    # plot surface protein expression measurements split by mixscape class
-    DefaultAssay(object = data) <- antibody_capture_flag
-    Idents(object = data) <- calcPerturbSig_params[["gene_col"]]
-    Idents(object = data) <- factor(x = Idents(data), levels = unique(c(calcPerturbSig_params[["nt_term"]],sort(levels(data)))))
-
-    features <- rownames(GetAssayData(data, slot = "data", assay = antibody_capture_flag))
-
-    width <- 0.5 * length(unique(unlist(data[[calcPerturbSig_params[["gene_col"]]]])))
-
-    for (feature in features){
-        tmp_violin_plot <- VlnPlot(object = data,
-            features = feature,
-            cols = c("coral3","grey79","grey39"),
-            pt.size = 0,
-            idents = NULL,
-            sort = FALSE,
-            assay = antibody_capture_flag,
-            group.by = NULL,
-            split.by = "mixscape_class.global",
-            adjust = 1,
-            y.max = NULL,
-            same.y.lims = FALSE,
-            log = FALSE,
-            ncol = NULL,
-            slot = "data",
-            split.plot = FALSE,
-            stack = FALSE,
-            combine = FALSE,
-            fill.by = "feature",
-            flip = FALSE
-           )[[1]] + theme(axis.text = element_text(size = 8),
-                     legend.text = element_text(size=8),
-                     axis.title.y = element_text(size=8),
-                     axis.title.x = element_blank())
-
-        ggsave_new(filename = feature,
-               results_path = ab_expr_plot_path,
-               plot = tmp_violin_plot,
-               width = width,
-               height = height)
     }
 }

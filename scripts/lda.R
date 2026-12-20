@@ -30,6 +30,7 @@ if (length(args) != 7) {
 }
 mixscape_object_path <- args[1]
 sample_dir <- dirname(mixscape_object_path)
+assert_safe_output_path(sample_dir, "sample result directory")
 
 # parameters
 assay <- args[2]
@@ -65,11 +66,7 @@ stale_outputs <- c(
     filtered_assay_data_path,
     lda_plot_path
 )
-unlink(stale_outputs, force = TRUE)
-if (any(file.exists(stale_outputs))) {
-    stop("could not remove stale LDA outputs: ",
-         paste(stale_outputs[file.exists(stale_outputs)], collapse = ", "))
-}
+clear_output_files(stale_outputs, label = "LDA outputs")
 
 ### load mixscape data
 data <- readRDS(file = file.path(mixscape_object_path))
