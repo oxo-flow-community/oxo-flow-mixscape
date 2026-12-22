@@ -253,6 +253,19 @@ def usability_doc_errors(readme, config, env_pins):
         errors.append("README does not document LDA_data.csv as exported LDA coordinates")
     if "ldaumap" not in readme or ">=3 LDA" not in readme:
         errors.append("README does not document ldaumap gating (>=3 LDA dimensions)")
+    # 4b. troubleshooting symptom must quote the actual lda.R error string
+    if "lack of sufficient DE genes" in readme:
+        errors.append("README still uses the fabricated 'lack of sufficient DE genes' symptom")
+    if ("PrepLDA produced no perturbation projections: no perturbation had >= "
+            "N significant DE genes at logfc.threshold=...") not in readme:
+        errors.append("README symptom does not quote the actual scripts/lda.R PrepLDA error string")
+    if "Fewer than N DE genes" not in readme:
+        errors.append("README does not mention the RunMixscape 'Fewer than N DE genes' message")
+    # 4c. FILTERED_object.rds reductions list must include the inherited pca
+    if re.search(r"FILTERED_object\.rds[^\n]*reductions:[^\n]*inherited pca", readme) is None:
+        errors.append("README outputs tree omits the inherited pca reduction of FILTERED_object.rds")
+    if "inherited `pca`" not in readme:
+        errors.append("README FILTERED_object.rds prose omits the inherited pca reduction")
     # 5. plots/LDA_UMAP.png is a violin for single-perturbation (1-D LDA) runs
     if "LDA UMAP projection" in readme:
         errors.append("README still describes plots/LDA_UMAP.png only as a UMAP projection")
@@ -370,6 +383,12 @@ def run_static_checks():
             referenced_envs.add(env)
             check((ROOT / env).is_file(), "rule %s references missing env %s" % (name, env))
     check(no_env == ["annot_export"], "expected only annot_export without an env, got %r" % no_env)
+    # annot_export copies user-supplied annotation paths; the shell must
+    # quote both placeholders (and pass -- first) so paths containing
+    # spaces survive rendering and execution.
+    annot_block = next((b for b in blocks if rule_name(b) == "annot_export"), "")
+    check('cp -- \\"{input}\\" \\"{output}\\"' in annot_block,
+          "annot_export shell must quote its paths (cp -- \\\"{input}\\\" \\\"{output}\\\")")
     check(referenced_envs == set("envs/" + f for f in env_files),
           "env files referenced by rules do not match envs/: %r" % sorted(referenced_envs))
 
@@ -595,6 +614,11 @@ def run_static_checks():
          "LDA UMAP projection"),
         ("same core tools and pinned versions", "same tools and pinned versions"),
         ("r-matrix=1.6_1.1", "r-matrix=1.6_5 (same as port)"),
+        ("PrepLDA produced no perturbation projections: no perturbation had >= "
+         "N significant DE genes at logfc.threshold=...",
+         "lack of sufficient DE genes"),
+        ("reductions: inherited pca plus lda; ldaumap only when >=3 LDA dims",
+         "reductions: lda; ldaumap only when >=3 LDA dims"),
     ]
     for accurate, legacy in legacy_mutations:
         check(accurate in readme,
@@ -790,7 +814,7 @@ def run_output_checks(args):
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv",
                     "Rscript scripts/mixscape.R test/fixtures/data/S2.rds",
                     '"SCT"', '"NonTargeting"',
-                    "cp test/fixtures/annotation.csv results/mixscape_seurat/configs/myCROPseq_annot.csv",
+                    'cp -- "test/fixtures/annotation.csv" "results/mixscape_seurat/configs/myCROPseq_annot.csv"',
                     "conda env export > results/mixscape_seurat/envs/seurat_mixscape.yaml"):
             check(tok in out, "default dry-run missing expanded token %r" % tok)
         check(not re.search(r"visualize_antibody_cohort_S1\s+\[run:", out),
@@ -865,11 +889,26 @@ def run_output_checks(args):
         check("mixscape_cohort_S2" not in out and "S2/ALL_object.rds" not in out,
               "own-data dry-run (first:1) unexpectedly expanded S2 instances")
         check(re.search(
-            r"cp \S*user_annotation\.csv results/mixscape_seurat/configs/recipe_probe_annot\.csv",
+            r'cp -- "[^"]*user_annotation\.csv" '
+            r'"results/mixscape_seurat/configs/recipe_probe_annot\.csv"',
             out) is not None,
             "own-data dry-run did not copy the user-created annotation CSV")
         check(not unresolved_placeholders(out),
               "unresolved placeholders in own-data dry-run: %r" % unresolved_placeholders(out))
+
+    if args.dry_run_spaced_annotation:
+        out = Path(args.dry_run_spaced_annotation).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 7,
+              "spaced-annotation dry-run plan should have 7 instances, got %r" % plan_count(out))
+        # The annot_export shell must quote both paths so annotations under
+        # directories containing spaces survive rendering and execution.
+        check(re.search(
+            r'cp -- "[^"]*spaced dir with spaces/my annot\.csv" '
+            r'"results/mixscape_seurat/configs/spaced_probe_annot\.csv"',
+            out) is not None,
+            "spaced-annotation dry-run did not render a quoting-safe cp command")
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in spaced-annotation dry-run: %r" % unresolved_placeholders(out))
 
     if args.dry_run_missing_annotation:
         out = Path(args.dry_run_missing_annotation).read_text(encoding="utf-8", errors="replace")
@@ -888,7 +927,7 @@ def run_output_checks(args):
             check(("Rule: %s" % inst) in out, "debug output missing rule %s" % inst)
         for tok in ('Shell (expanded): Rscript scripts/mixscape.R test/fixtures/data/S2.rds results/mixscape_seurat/S2/ALL_object.rds "SCT"',
                     "conda env export > results/mixscape_seurat/envs/seurat_lda.yaml",
-                    "cp test/fixtures/annotation.csv results/mixscape_seurat/configs/myCROPseq_annot.csv",
+                    'cp -- "test/fixtures/annotation.csv" "results/mixscape_seurat/configs/myCROPseq_annot.csv"',
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv"):
             check(tok in out, "debug output missing expanded token %r" % tok)
         check(not unresolved_placeholders(out),
@@ -902,6 +941,7 @@ def main():
     parser.add_argument("--dry-run-override")
     parser.add_argument("--dry-run-antibody")
     parser.add_argument("--dry-run-own-data")
+    parser.add_argument("--dry-run-spaced-annotation")
     parser.add_argument("--dry-run-missing-annotation")
     parser.add_argument("--debug")
     args = parser.parse_args()

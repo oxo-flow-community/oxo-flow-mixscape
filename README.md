@@ -209,7 +209,7 @@ results/mixscape_seurat/
 │   ├── ALL_PRTB_data.csv               per-cell perturbation signature matrix (PRTB assay data)
 │   ├── mixscape_stats.csv              per-guide classification cell counts by class (rows = gRNA)
 │   ├── plots/stats/{gene}.png          per-target-gene classification bar plots (percentages)
-│   ├── FILTERED_object.rds             perturbed + non-targeting subset after LDA (reductions: lda; ldaumap only when >=3 LDA dims)
+│   ├── FILTERED_object.rds             perturbed + non-targeting subset after LDA (reductions: inherited pca plus lda; ldaumap only when >=3 LDA dims)
 │   ├── FILTERED_metadata.csv           per-cell metadata columns only (no LDA/UMAP coordinates)
 │   ├── FILTERED_stats.txt              filtered object dimensions (cells: and features: counts)
 │   ├── LDA_data.csv                    LDA embedding coordinates (cells x LDA components)
@@ -231,14 +231,16 @@ class; the `plots/stats/` bar plots show the corresponding percentages).
 `ALL_stats.txt` and `FILTERED_stats.txt` are two-line object dimension
 summaries (`cells:` and `features:`), not per-class statistics. For the
 perturbed subset, check `{sample}/FILTERED_object.rds` (metadata plus the
-`lda` reduction; `ldaumap` only when there are >=3 LDA dimensions),
+inherited `pca` and the `lda` reductions; `ldaumap` only when there are >=3
+LDA dimensions),
 `{sample}/LDA_data.csv` (exported LDA coordinates) and
 `{sample}/plots/LDA_UMAP.png` (LDA projection; LDA-UMAP when >=3 LDA dims,
 otherwise a 2-D LDA plot or, for a single-perturbation sample with one LDA
 dimension, an LDA 1-score class violin), plus the `plots/PerturbScore/` and
 `plots/PosteriorProbability/` directories. `FILTERED_metadata.csv` holds the
 Seurat metadata columns only — LDA/UMAP coordinates live in `LDA_data.csv`
-and the `lda`/`ldaumap` reductions of `FILTERED_object.rds`. Expected
+and the `pca` (inherited), `lda` and gated `ldaumap` reductions of
+`FILTERED_object.rds`. Expected
 outputs are non-empty tables/objects; the gated antibody directory appears
 only when `antibody_capture` is set to an assay present in the objects. The
 workflow clears rule-scoped outputs before each run, so stale files from a
@@ -251,7 +253,7 @@ previous gene/capture configuration do not survive.
 | Seurat error that the assay does not exist / assay not found | The object lacks the configured assay. Set `assay = "RNA"` (or your assay's name) to match the object, or provide SCTransform-normalized objects for `"SCT"`. |
 | Error about a missing metadata column (e.g. `gRNAcall`, `KOcall`) | The object does not carry the default metadata columns. Add them or remap `grna_col` / `gene_col` / `nt_term` to your column names and labels. |
 | `lda` stops with "no perturbed cells" or "no non-targeting cells" | `RunMixscape` classified none of the requested class (`prtb_type`, default `KO`) or the non-targeting label (`nt_term`) is absent. Check `gene_col`/`nt_term` values, that the object has both perturbed and non-targeting cells, and the `mixscape_stats.csv` / `ALL_metadata.csv` classes. |
-| `lack of sufficient DE genes` / LDA projection failure | `PrepLDA` needs at least `lda_npcs + 1` significant DE genes at `lfc_th` for a perturbation. Lower `lda_npcs` or `lfc_th`, or supply a screen with stronger/more cells; the rule fails closed rather than writing empty outputs. |
+| `PrepLDA produced no perturbation projections: no perturbation had >= N significant DE genes at logfc.threshold=...` / LDA projection failure (RunMixscape first messages `Fewer than N DE genes for <gene>`) | `PrepLDA` needs at least `lda_npcs + 1` significant DE genes at `lfc_th` for a perturbation. Lower `lda_npcs` or `lfc_th`, or supply a screen with stronger/more cells; the rule fails closed rather than writing empty outputs. |
 | `CalcPerturbSig` fails or perturbation signatures look wrong | Ensure there are more non-targeting cells than `n_neighbors` (default 30; the fixture has >=35); lower `n_neighbors` only if appropriate. |
 | Guide numbers/target genes missing in stats plots | `grna_split_symbol` must match your guide naming (default `-`: `STAT1-3` -> gene `STAT1`, guide `3`). Set it to your separator (e.g. `_`). |
 | Antibody-expression plots are missing | `antibody_capture` is empty by default (disabled). Set it to the 10X antibody assay name present in your objects (e.g. `AB`) to run `visualize_antibody`; otherwise it stays skipped. |

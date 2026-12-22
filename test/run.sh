@@ -38,6 +38,29 @@ printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$TMP/user_annotation.csv"
     project_name=recipe_probe > "$TMP/dry-run-own-data.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-run-own-data.txt"
 
+echo "==> dry-run + executed cp with a spaced annotation path (quoting-safe annot_export)"
+SPACED_DIR="$TMP/spaced dir with spaces"
+mkdir -p "$SPACED_DIR"
+printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$SPACED_DIR/my annot.csv"
+"$OXO" dry-run main.oxoflow --samples first:1 \
+    data_dir=test/fixtures/data annotation="$SPACED_DIR/my annot.csv" \
+    project_name=spaced_probe > "$TMP/dry-run-spaced.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-spaced.txt"
+CP_LINE=$(grep -o 'cp -- "[^"]*" "[^"]*"' "$TMP/dry-run-spaced.txt" | head -1)
+if [ -z "$CP_LINE" ]; then
+    echo "no quoted cp command rendered for the spaced annotation path"
+    exit 1
+fi
+TARGET=$(printf '%s' "$CP_LINE" | sed 's/^cp -- "[^"]*" "//; s/"$//')
+# The engine creates declared-output parents before a rule runs; recreate
+# that here so the rendered command is executed exactly as the rule would.
+mkdir -p "$TMP/$(dirname "$TARGET")"
+(cd "$TMP" && eval "$CP_LINE")
+cmp -s "$SPACED_DIR/my annot.csv" "$TMP/$TARGET" || {
+    echo "spaced annotation copy differs from source"
+    exit 1
+}
+
 echo "==> dry-run rejects the nonexistent config/annotation.csv path (required source input)"
 if "$OXO" dry-run main.oxoflow --samples first:1 annotation=config/annotation.csv \
     > "$TMP/dry-run-missing-annotation.txt" 2>&1; then
@@ -64,6 +87,7 @@ echo "==> offline static regression checks (metadata, config/args, fixtures, env
     --dry-run-first "$TMP/dry-run-first.txt" \
     --dry-run-override "$TMP/dry-run-override.txt" \
     --dry-run-own-data "$TMP/dry-run-own-data.txt" \
+    --dry-run-spaced-annotation "$TMP/dry-run-spaced.txt" \
     --dry-run-missing-annotation "$TMP/dry-run-missing-annotation.txt" \
     --dry-run-antibody "$TMP/dry-run-antibody.txt" \
     --debug "$TMP/debug.txt"

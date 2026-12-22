@@ -203,7 +203,7 @@ name = "annot_export"
 description = "Copy the annotation file into the results for documentation and reproducibility"
 input = ["{config.annotation}"]
 output = ["{config.result_path}/mixscape_seurat/configs/{config.project_name}_annot.csv"]
-shell = "cp {input} {output}"
+shell = "cp -- \"{input}\" \"{output}\""
 
 [rules.resources]
 threads = 1
