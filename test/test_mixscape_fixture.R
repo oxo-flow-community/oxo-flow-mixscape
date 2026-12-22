@@ -152,12 +152,14 @@ for (sample_name in c("S1", "S2")) {
     }
     assert(identical(readLines(file.path(sample_dir, "ALL_stats.txt")),
                      c("cells: 100", "features: 60")),
-           sample_name, ": ALL_stats.txt content changed")
+           sample_name, ": ALL_stats.txt should contain only cells:/features: dimension lines")
     metadata <- read.csv(file.path(sample_dir, "ALL_metadata.csv"), check.names = FALSE)
     assert(nrow(metadata) == 100L, sample_name, ": ALL_metadata.csv row count mismatch")
     assert(sum(metadata$mixscape_class.global == "KO") == 50L &&
            sum(metadata$mixscape_class.global == "NonTargeting") == 50L,
            sample_name, ": ALL_metadata.csv class counts mismatch")
+    # mixscape_stats.csv exports raw per-guide cell counts, not proportions;
+    # only the stats bar plots convert counts to percentages via prop.table().
     stats <- read.csv(file.path(sample_dir, "mixscape_stats.csv"), check.names = FALSE)
     assert(identical(stats$gRNA, c("NonTargeting", "STAT1-1", "STAT1-2", "STAT1-3")),
            sample_name, ": mixscape_stats.csv gRNA rows changed: ",
@@ -173,7 +175,7 @@ for (sample_name in c("S1", "S2")) {
                sample_name, ": guide ", guide, " KO/NT counts changed")
     }
     assert(sum(stats$KO) == 50L && sum(stats$NonTargeting) == 50L,
-           sample_name, ": mixscape_stats.csv totals changed")
+           sample_name, ": mixscape_stats.csv must contain raw cell counts (not proportions)")
     stat_plots <- plot_files(file.path(sample_dir, "plots", "stats"))
     assert(length(stat_plots) == 1L && grepl("STAT1.*\\.png$", basename(stat_plots)),
            sample_name, ": expected STAT1 stats plot, got ",
@@ -216,11 +218,22 @@ for (sample_name in c("S1", "S2")) {
     assert(file.exists(stats_file) && file.info(stats_file)$size > 0,
            sample_name, ": missing/empty FILTERED_stats.txt")
     assert(identical(readLines(stats_file), c("cells: 100", "features: 60")),
-           sample_name, ": FILTERED_stats.txt content changed")
-    meta_rows <- nrow(read.csv(file.path(sample_dir, "FILTERED_metadata.csv"), check.names = FALSE))
+           sample_name, ": FILTERED_stats.txt should contain only cells:/features: dimension lines")
+    filtered_meta <- read.csv(file.path(sample_dir, "FILTERED_metadata.csv"), check.names = FALSE)
+    assert(nrow(filtered_meta) == ncol(filtered), sample_name, ": metadata row count mismatch")
+    assert(identical(colnames(filtered_meta)[-1], colnames(filtered[[]])),
+           sample_name, ": FILTERED_metadata.csv columns differ from Seurat metadata")
+    assert(!any(grepl("^(LDA|UMAP|lda|umap)[_.]?", colnames(filtered_meta))),
+           sample_name, ": FILTERED_metadata.csv unexpectedly contains LDA/UMAP coordinates")
+    assert(!"ldaumap" %in% Reductions(filtered),
+           sample_name, ": 1-D LDA fixture should not have an ldaumap reduction")
+    assert(setequal(Reductions(filtered), c("pca", "lda")),
+           sample_name, ": unexpected reductions in FILTERED_object.rds: ",
+           paste(Reductions(filtered), collapse = ","))
     lda_csv <- read.csv(file.path(sample_dir, "LDA_data.csv"), check.names = FALSE, row.names = 1)
-    assert(meta_rows == ncol(filtered), sample_name, ": metadata row count mismatch")
     assert(nrow(lda_csv) == ncol(filtered), sample_name, ": LDA_data row count mismatch")
+    assert(identical(colnames(lda_csv), colnames(emb)),
+           sample_name, ": LDA_data.csv columns are not the LDA coordinates")
     assert(identical(rownames(lda_csv), rownames(emb)),
            sample_name, ": LDA_data cell order differs from embedding")
     assert(max(abs(as.matrix(lda_csv)[, 1] - emb[, 1])) < 1e-6,
@@ -231,6 +244,8 @@ for (sample_name in c("S1", "S2")) {
            sample_name, ": FILTERED_PRTB_data.csv dimensions changed")
     assert(nrow(sct_csv) == 60L && ncol(sct_csv) == 101L,
            sample_name, ": FILTERED_SCT_data.csv dimensions changed")
+    # Single-perturbation fixtures have 1 LDA dim: lda.R writes an LDA 1-score
+    # class violin under plots/LDA_UMAP.png rather than a UMAP projection.
     plot_path <- file.path(sample_dir, "plots", "LDA_UMAP.png")
     assert(file.exists(plot_path) && file.info(plot_path)$size > 0,
            sample_name, ": LDA_UMAP.png missing or empty")

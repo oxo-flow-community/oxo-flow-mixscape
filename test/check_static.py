@@ -201,6 +201,76 @@ def lda_fail_closed_errors(rsrc):
     return errors
 
 
+def usability_doc_errors(readme, config, env_pins):
+    """Return README claims that contradict the shipped files/code.
+
+    Guards the own-data recipe, the outputs/QC map, and the documented
+    upstream r-matrix pin divergence. Kept as a function so the mutation
+    self-test can prove legacy wording is rejected.
+    """
+    errors = []
+    # 1. annotation: real configured default vs nonexistent config/ file
+    if "config/annotation.csv" in readme:
+        errors.append("README points users at nonexistent config/annotation.csv")
+    if config["annotation"] not in readme:
+        errors.append("README does not document configured annotation default %s"
+                      % config["annotation"])
+    if not (ROOT / config["annotation"]).is_file():
+        errors.append("configured annotation file missing: %s" % config["annotation"])
+    if (ROOT / "config/annotation.csv").exists():
+        errors.append("config/annotation.csv unexpectedly exists (documentation claim drifted)")
+    if re.search(r"_annot\.csv[^\n]*\{config\.annotation\}", readme) is None:
+        errors.append("README outputs tree does not say the annot copy comes from {config.annotation}")
+    if "annotation=/path/to/annotation.csv" not in readme:
+        errors.append("README own-data recipe does not show annotation=/path/to/annotation.csv")
+    if "required source input" not in readme:
+        errors.append("README does not state that the annotation CSV is a required source input")
+    # 2. mixscape_stats.csv holds raw cell counts (plot uses percentages)
+    for bad in ("per-guide classification proportions",
+                "per-guide classification percentages"):
+        if bad in readme:
+            errors.append("README still describes mixscape_stats.csv as %r" % bad)
+    if re.search(r"mixscape_stats\.csv[^\n]*cell counts", readme) is None:
+        errors.append("README does not describe mixscape_stats.csv as cell counts")
+    # 3. *_stats.txt contain only cells:/features: object dimensions
+    for bad in ("Mixscape class statistics", "filtered class statistics"):
+        if bad in readme:
+            errors.append("README still describes *_stats.txt as %r" % bad)
+    for fname in ("ALL_stats.txt", "FILTERED_stats.txt"):
+        if re.search(r"%s[^\n]*(dimensions|object size)[^\n]*\(cells:"
+                     % re.escape(fname), readme) is None:
+            errors.append("README does not describe %s as cells:/features: object dimensions"
+                          % fname)
+    if "not per-class statistics" not in readme:
+        errors.append("README does not clarify *_stats.txt are not per-class statistics")
+    # 4. FILTERED_metadata.csv is metadata only; LDA/UMAP coordinates elsewhere
+    if "metadata with LDA/UMAP coordinates" in readme:
+        errors.append("README still claims FILTERED_metadata.csv has LDA/UMAP coordinates")
+    if re.search(r"FILTERED_metadata\.csv[^\n]*(metadata columns only|no LDA/UMAP coordinates)",
+                 readme) is None:
+        errors.append("README does not state FILTERED_metadata.csv holds metadata columns only")
+    if re.search(r"LDA_data\.csv[^\n]*(coordinates|embedding)", readme) is None:
+        errors.append("README does not document LDA_data.csv as exported LDA coordinates")
+    if "ldaumap" not in readme or ">=3 LDA" not in readme:
+        errors.append("README does not document ldaumap gating (>=3 LDA dimensions)")
+    # 5. plots/LDA_UMAP.png is a violin for single-perturbation (1-D LDA) runs
+    if "LDA UMAP projection" in readme:
+        errors.append("README still describes plots/LDA_UMAP.png only as a UMAP projection")
+    if re.search(r"LDA_UMAP\.png[^\n]*violin", readme, re.I) is None:
+        errors.append("README does not document the LDA 1-score violin for 1-D LDA")
+    # 6. top-line parity + unified r-matrix pin divergence
+    if "same tools and pinned versions" in readme:
+        errors.append("README still claims same tools and pinned versions without the core qualifier")
+    if "same core tools and pinned versions" not in readme:
+        errors.append("README does not state same core tools and pinned versions")
+    if "r-matrix=1.6_1.1" not in readme:
+        errors.append("README does not document upstream seurat_lda r-matrix=1.6_1.1 divergence")
+    if env_pins.get("r-matrix") != {"1.6_5"}:
+        errors.append("port env r-matrix pins are not unified at 1.6_5: %r"
+                      % env_pins.get("r-matrix"))
+    return errors
+
+
 def run_static_checks():
     src = text("main.oxoflow")
     config = parse_config(src)
@@ -481,6 +551,57 @@ def run_static_checks():
     check(re.search(r'(?m)^Antibody_Capture:\s*"AB"\s*$', ref_cfg) is not None,
           "reference config/config.yaml upstream Antibody_Capture default is not AB")
     check("check_static.py" in readme, "README Test section does not mention check_static.py")
+    for err in usability_doc_errors(readme, config, env_pins):
+        check(False, err)
+
+    # Code anchors for the usability claims above, so the docs cannot drift
+    # silently from the scripts that produce these outputs.
+    utils_src = text("scripts/utils.R")
+    check(re.search(
+        r'stats\s*<-\s*paste0\("cells: ",\s*ncol\(seurat_obj\),\s*"\\nfeatures: ",\s*nrow\(seurat_obj\)\)',
+        utils_src) is not None,
+        "utils.R *_stats.txt format changed (README documents cells:/features: dimensions)")
+    mix_doc_src = text("scripts/mixscape.R")
+    check(re.search(r"stat_table\s*<-\s*table\(", mix_doc_src) is not None and
+          re.search(r"fwrite\(as\.data\.frame\(stat_table\),\s*file\s*=\s*file\.path\(mixscape_stats_path\)",
+                    mix_doc_src) is not None,
+          "mixscape.R no longer exports raw count table to mixscape_stats.csv")
+    check(re.search(r"prop\.table\(stat_table,\s*2\)", mix_doc_src) is not None,
+          "mixscape.R stats plot no longer uses prop.table for percentages")
+    lda_doc_src = text("scripts/lda.R")
+    check(re.search(r"if \(lda_dims >= 3\)\s*\{[^}]*RunUMAP", lda_doc_src, re.S) is not None,
+          "lda.R no longer gates RunUMAP on lda_dims >= 3")
+    check(re.search(r"if \(lda_dims == 1\)", lda_doc_src) is not None and
+          re.search(r"geom_violin\(", lda_doc_src) is not None,
+          "lda.R 1-D LDA class violin branch missing")
+    check(re.search(r"fwrite\(as\.data\.frame\(lda_data\),\s*file\s*=\s*file\.path\(lda_data_path\)",
+                    lda_doc_src) is not None,
+          "lda.R no longer writes LDA coordinates to LDA_data.csv")
+    check(re.search(r'save_seurat_object\(seurat_obj\s*=\s*sub,\s*result_dir\s*=\s*dirname\(lda_object_path\),\s*prefix\s*=\s*"FILTERED_"\)',
+                    lda_doc_src, re.S) is not None,
+          "lda.R FILTERED_ metadata export contract changed")
+
+    # Self-test: legacy README claims from the reviewed PR must be rejected.
+    legacy_mutations = [
+        ("verbatim copy of {config.annotation} (default test/fixtures/annotation.csv; provenance)",
+         "copy of config/annotation.csv (documentation/provenance)"),
+        ("annotation=/path/to/annotation.csv", "annotation=config/annotation.csv"),
+        ("per-guide classification cell counts by class (rows = gRNA)",
+         "per-guide classification proportions"),
+        ("object dimensions (cells: and features: counts)", "Mixscape class statistics"),
+        ("per-cell metadata columns only (no LDA/UMAP coordinates)",
+         "per-cell metadata with LDA/UMAP coordinates"),
+        ("LDA projection (LDA-UMAP when >=3 LDA dims; LDA 1-score class violin for single-perturbation samples)",
+         "LDA UMAP projection"),
+        ("same core tools and pinned versions", "same tools and pinned versions"),
+        ("r-matrix=1.6_1.1", "r-matrix=1.6_5 (same as port)"),
+    ]
+    for accurate, legacy in legacy_mutations:
+        check(accurate in readme,
+              "README doc-guard mutation anchor missing: %r" % accurate)
+        mutated = readme.replace(accurate, legacy)
+        check(bool(usability_doc_errors(mutated, config, env_pins)),
+              "README doc guard failed to reject legacy claim %r" % legacy)
 
     # ---- fail-closed / declared-output handling -----------------------
     for pat in (r"\|\|\s*true", r"\btouch\s", r";\s*exit\s+0"):
@@ -613,7 +734,13 @@ def run_static_checks():
         for pat in (r"scripts/mixscape\.R", r"scripts/lda\.R",
                     r"scripts/visualize\.R", r"scripts/visualize_antibody\.R",
                     r"FILTERED_object\.rds", r"FILTERED_stats\.txt",
-                    r"FILTERED_stats\.txt content changed",
+                    r"ALL_stats\.txt should contain only cells:/features: dimension lines",
+                    r"FILTERED_stats\.txt should contain only cells:/features: dimension lines",
+                    r"mixscape_stats\.csv must contain raw cell counts",
+                    r"FILTERED_metadata\.csv columns differ from Seurat metadata",
+                    r"unexpectedly contains LDA/UMAP coordinates",
+                    r"should not have an ldaumap reduction",
+                    r"LDA_data\.csv columns are not the LDA coordinates",
                     r"expect_success = FALSE", r"seed_stale_lda_outputs",
                     r"ncol\(filtered\) == 100L", r"Reductions\(filtered\)",
                     r"expected_guide_counts", r"STAT1\.png",
@@ -625,10 +752,12 @@ def run_static_checks():
             check(re.search(pat, rtest) is not None,
                   "test/test_mixscape_fixture.R missing assertion: %s" % pat)
     run_sh = text("test/run.sh")
-    check("test_mixscape_fixture.R" in run_sh,
-          "test/run.sh does not invoke real Mixscape/LDA/visualize fixture test")
-    check("test_cleanup.R" in run_sh,
-          "test/run.sh does not invoke cleanup helper test")
+    for pat in (r"test_mixscape_fixture\.R", r"test_cleanup\.R",
+                r"user_annotation\.csv", r"project_name=recipe_probe",
+                r"dry-run-own-data", r"dry-run-missing-annotation",
+                r"annotation=config/annotation\.csv"):
+        check(re.search(pat, run_sh) is not None,
+              "test/run.sh missing required test pattern: %s" % pat)
     ci = text(".github/workflows/ci.yml")
     for pat in (r"mamba-org/setup-micromamba",
                 r"environment-file:\s*envs/seurat_mixscape\.yaml",
@@ -725,6 +854,30 @@ def run_output_checks(args):
               "unresolved placeholders in antibody dry-run: %r"
               % unresolved_placeholders(out))
 
+    if args.dry_run_own_data:
+        out = Path(args.dry_run_own_data).read_text(encoding="utf-8", errors="replace")
+        check(plan_count(out) == 7,
+              "own-data dry-run plan should have 7 instances, got %r" % plan_count(out))
+        for inst in ("mixscape_cohort_S1", "lda_cohort_S1", "visualize_cohort_S1",
+                     "env_export_mixscape", "env_export_lda", "config_export", "annot_export"):
+            check(re.search(r"\b%s\b" % re.escape(inst), out) is not None,
+                  "own-data dry-run missing rule instance %s" % inst)
+        check("mixscape_cohort_S2" not in out and "S2/ALL_object.rds" not in out,
+              "own-data dry-run (first:1) unexpectedly expanded S2 instances")
+        check(re.search(
+            r"cp \S*user_annotation\.csv results/mixscape_seurat/configs/recipe_probe_annot\.csv",
+            out) is not None,
+            "own-data dry-run did not copy the user-created annotation CSV")
+        check(not unresolved_placeholders(out),
+              "unresolved placeholders in own-data dry-run: %r" % unresolved_placeholders(out))
+
+    if args.dry_run_missing_annotation:
+        out = Path(args.dry_run_missing_annotation).read_text(encoding="utf-8", errors="replace")
+        check(re.search(r"missing \d+ required source input", out) is not None and
+              "config/annotation.csv" in out,
+              "missing-annotation dry-run did not reject config/annotation.csv as a "
+              "required source input")
+
     if args.debug:
         out = Path(args.debug).read_text(encoding="utf-8", errors="replace")
         for inst in ("mixscape_cohort_S1", "mixscape_cohort_S2",
@@ -748,6 +901,8 @@ def main():
     parser.add_argument("--dry-run-first")
     parser.add_argument("--dry-run-override")
     parser.add_argument("--dry-run-antibody")
+    parser.add_argument("--dry-run-own-data")
+    parser.add_argument("--dry-run-missing-annotation")
     parser.add_argument("--debug")
     args = parser.parse_args()
 
