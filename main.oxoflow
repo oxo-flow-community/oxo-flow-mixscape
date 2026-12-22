@@ -13,6 +13,7 @@
 [workflow]
 name = "oxo-flow-mixscape"
 version = "0.11.0"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned)
 description = "Pooled CRISPR perturbation analysis with Seurat Mixscape (port of epigen/mixscape_seurat v2.0.3)"
 author = "oxo-flow-community"
 
@@ -48,7 +49,7 @@ prtb_type = "KO"
 # ---- LDA ----
 lda_npcs = "10"                        # MixscapeLDA npcs
 # ---- VISUALIZATION ----
-antibody_capture = ""                  # 10X Antibody_Capture assay name; "" disables (default off — the bundled fixtures have no CITE-seq assay; live: "AB" is not an assay)
+antibody_capture = ""                  # 10X Antibody_Capture assay name; "" disables (the bundled fixtures have no CITE-seq assay; set to an assay present in your objects, e.g. "AB", to enable)
 
 [[sample_groups]]
 name = "cohort"

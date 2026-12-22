@@ -31,6 +31,21 @@ echo "==> dry-run with overridden config (parameter expansion)"
     > "$TMP/dry-run-override.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-run-override.txt"
 
+echo "==> dry-run with user-created annotation CSV (own-data recipe)"
+printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$TMP/user_annotation.csv"
+"$OXO" dry-run main.oxoflow --samples first:1 \
+    data_dir=test/fixtures/data annotation="$TMP/user_annotation.csv" \
+    project_name=recipe_probe > "$TMP/dry-run-own-data.txt" 2>&1
+grep -qE "would (execute|run)" "$TMP/dry-run-own-data.txt"
+
+echo "==> dry-run rejects the nonexistent config/annotation.csv path (required source input)"
+if "$OXO" dry-run main.oxoflow --samples first:1 annotation=config/annotation.csv \
+    > "$TMP/dry-run-missing-annotation.txt" 2>&1; then
+    echo "expected dry-run with missing annotation path to fail preflight"
+    exit 1
+fi
+grep -qE "missing 1 required source input" "$TMP/dry-run-missing-annotation.txt"
+
 echo "==> dry-run with antibody_capture enabled (gated rule)"
 "$OXO" dry-run main.oxoflow --samples first:1 antibody_capture=AB \
     > "$TMP/dry-run-antibody.txt" 2>&1
@@ -48,6 +63,8 @@ echo "==> offline static regression checks (metadata, config/args, fixtures, env
     --dry-run-all "$TMP/dry-run-all.txt" \
     --dry-run-first "$TMP/dry-run-first.txt" \
     --dry-run-override "$TMP/dry-run-override.txt" \
+    --dry-run-own-data "$TMP/dry-run-own-data.txt" \
+    --dry-run-missing-annotation "$TMP/dry-run-missing-annotation.txt" \
     --dry-run-antibody "$TMP/dry-run-antibody.txt" \
     --debug "$TMP/debug.txt"
 
