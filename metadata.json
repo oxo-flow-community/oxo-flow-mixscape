@@ -3,7 +3,7 @@
   "title": "Pooled CRISPR perturbation analysis with Seurat Mixscape",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "epigen/mixscape_seurat",
     "url": "https://github.com/epigen/mixscape_seurat",

@@ -284,6 +284,42 @@ def usability_doc_errors(readme, config, env_pins):
     return errors
 
 
+def metadata_engine_errors(meta):
+    """Engine-class contract (site docs/about/workflow-repo-spec.md): a port
+    declares the UPSTREAM workflow engine ("nextflow" or "snakemake");
+    "oxo-flow" names the runtime and belongs only in installation.engine.
+    The upstream epigen/mixscape_seurat v2.0.3 is a Snakemake workflow
+    (workflow/Snakefile at the pinned sha), so engine must be "snakemake"."""
+    errors = []
+    if meta.get("origin") == "port":
+        if meta.get("engine") not in ("nextflow", "snakemake"):
+            errors.append(
+                "port metadata engine must be the upstream workflow engine "
+                "'nextflow' or 'snakemake' (per workflow-repo-spec), got %r; "
+                "'oxo-flow' is the runtime and lives in installation.engine only"
+                % (meta.get("engine"),))
+    install = meta.get("installation", {}).get("engine", "")
+    if not install.startswith("oxo-flow"):
+        errors.append(
+            "metadata installation.engine must still declare the oxo-flow "
+            "runtime requirement, got %r" % (install,))
+    return errors
+
+
+def run_engine_guard_mutation_selftest(meta):
+    """Mutation self-test: the guard must reject the wrong engine values
+    (the old misdeclared "oxo-flow", and a missing engine), so the check
+    cannot pass vacuously after a guard regression."""
+    for wrong in ("oxo-flow", None):
+        mutated = dict(meta)
+        if wrong is None:
+            mutated.pop("engine", None)
+        else:
+            mutated["engine"] = wrong
+        check(bool(metadata_engine_errors(mutated)),
+              "metadata engine guard did not reject engine=%r" % (wrong,))
+
+
 def run_static_checks():
     src = text("main.oxoflow")
     config = parse_config(src)
@@ -299,6 +335,9 @@ def run_static_checks():
           "metadata scope does not match rule names in main.oxoflow")
     check(meta.get("excluded") == [], "metadata excluded should be empty")
     check(len(set(names)) == len(names), "duplicate rule names in main.oxoflow")
+    for err in metadata_engine_errors(meta):
+        check(False, err)
+    run_engine_guard_mutation_selftest(meta)
 
     # ---- config defaults, placeholders, config_export order -----------
     expected_defaults = {
