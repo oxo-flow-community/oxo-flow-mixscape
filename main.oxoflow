@@ -156,7 +156,36 @@ conda = "envs/seurat_mixscape.yaml"
 name = "env_export_mixscape"
 description = "Export the exact seurat_mixscape conda environment"
 output = ["{config.result_path}/mixscape_seurat/envs/seurat_mixscape.yaml"]
-shell = "conda env export > {output[0]}"
+shell = """
+set -euo pipefail
+. scripts/guard_shell.sh
+output=\"{output[0]}\"
+tmp=$(mktemp -d \"${TMPDIR:-/tmp}/mixscape-env-export-mixscape.XXXXXX\")
+cleanup() { rm -rf \"$tmp\"; }
+trap cleanup EXIT
+
+mx_assert_safe_output \"$output\" \"env export output path\"
+mx_clear_declared_file \"$output\" \"env export output\"
+
+staged=\"$tmp/seurat_mixscape.yaml\"
+conda env export > \"$staged\"
+
+# Fail closed on a missing, empty or corrupt conda export.
+if [ ! -f \"$staged\" ] || [ -L \"$staged\" ]; then
+    echo \"ERROR: conda env export did not produce a regular file\" >&2
+    exit 1
+fi
+if [ ! -s \"$staged\" ]; then
+    echo \"ERROR: conda env export produced an empty environment file\" >&2
+    exit 1
+fi
+if ! grep -q '^name:' \"$staged\" || ! grep -q '^dependencies:' \"$staged\"; then
+    echo \"ERROR: conda env export output is missing name:/dependencies: (corrupt export)\" >&2
+    exit 1
+fi
+
+mx_publish_staged_file \"$staged\" \"$output\"
+"""
 
 [rules.resources]
 threads = 1
@@ -169,7 +198,36 @@ conda = "envs/seurat_mixscape.yaml"
 name = "env_export_lda"
 description = "Export the exact seurat_lda conda environment"
 output = ["{config.result_path}/mixscape_seurat/envs/seurat_lda.yaml"]
-shell = "conda env export > {output[0]}"
+shell = """
+set -euo pipefail
+. scripts/guard_shell.sh
+output=\"{output[0]}\"
+tmp=$(mktemp -d \"${TMPDIR:-/tmp}/mixscape-env-export-lda.XXXXXX\")
+cleanup() { rm -rf \"$tmp\"; }
+trap cleanup EXIT
+
+mx_assert_safe_output \"$output\" \"env export output path\"
+mx_clear_declared_file \"$output\" \"env export output\"
+
+staged=\"$tmp/seurat_lda.yaml\"
+conda env export > \"$staged\"
+
+# Fail closed on a missing, empty or corrupt conda export.
+if [ ! -f \"$staged\" ] || [ -L \"$staged\" ]; then
+    echo \"ERROR: conda env export did not produce a regular file\" >&2
+    exit 1
+fi
+if [ ! -s \"$staged\" ]; then
+    echo \"ERROR: conda env export produced an empty environment file\" >&2
+    exit 1
+fi
+if ! grep -q '^name:' \"$staged\" || ! grep -q '^dependencies:' \"$staged\"; then
+    echo \"ERROR: conda env export output is missing name:/dependencies: (corrupt export)\" >&2
+    exit 1
+fi
+
+mx_publish_staged_file \"$staged\" \"$output\"
+"""
 
 [rules.resources]
 threads = 1
@@ -203,7 +261,44 @@ name = "annot_export"
 description = "Copy the annotation file into the results for documentation and reproducibility"
 input = ["{config.annotation}"]
 output = ["{config.result_path}/mixscape_seurat/configs/{config.project_name}_annot.csv"]
-shell = "cp -- \"{input}\" \"{output}\""
+shell = """
+set -euo pipefail
+. scripts/guard_shell.sh
+input=\"{input}\"
+output=\"{output}\"
+tmp=$(mktemp -d \"${TMPDIR:-/tmp}/mixscape-annot-export.XXXXXX\")
+cleanup() { rm -rf \"$tmp\"; }
+trap cleanup EXIT
+
+mx_assert_safe_output \"$output\" \"annotation export output path\"
+mx_guard_input_inside_output \"$input\" \"$output\"
+mx_clear_declared_file \"$output\" \"annotation export output\"
+
+if [ ! -f \"$input\" ]; then
+    echo \"ERROR: annotation input '$input' is missing or not a regular file\" >&2
+    exit 1
+fi
+if [ ! -r \"$input\" ]; then
+    echo \"ERROR: annotation input '$input' is not readable\" >&2
+    exit 1
+fi
+staged=\"$tmp/annot.csv\"
+cp -- \"$input\" \"$staged\"
+
+# Fail closed on a failed or corrupted copy. Empty annotation files are copied
+# verbatim (upstream contract), so size is compared with the input rather than
+# forcing a non-empty copy.
+if [ ! -f \"$staged\" ] || [ -L \"$staged\" ]; then
+    echo \"ERROR: staged annotation copy is missing or not a regular file\" >&2
+    exit 1
+fi
+if ! cmp -s -- \"$input\" \"$staged\"; then
+    echo \"ERROR: staged annotation copy differs from input '$input'\" >&2
+    exit 1
+fi
+
+mx_publish_staged_file \"$staged\" \"$output\"
+"""
 
 [rules.resources]
 threads = 1

@@ -49,8 +49,15 @@ post_prob_plot_path <- file.path(plots_dir, "PosteriorProbability")
 
 # Clear stale plot directories before recomputing. A failed rerun or a
 # changed gene/split configuration must not leave old per-gene PNGs behind.
-# Optional antibody-expression directories are owned by the gated
-# visualize_antibody rule; remove directories from a previous capture config.
+# Refuse a misconfigured input that lies inside a declared output before
+# clearing anything. Optional antibody-expression directories are owned by the
+# gated visualize_antibody rule; remove directories from a previous capture
+# config.
+assert_inputs_outside_outputs(
+    mixscape_object_path,
+    c(prtb_score_plot_path, post_prob_plot_path),
+    label = "visualize inputs/outputs"
+)
 clear_output_directory(prtb_score_plot_path, label = "PerturbScore plot directory")
 clear_output_directory(post_prob_plot_path, label = "PosteriorProbability plot directory")
 remove_stale_antibody_plot_dirs(plots_dir, antibody_capture_flag)
@@ -152,3 +159,8 @@ for (split_by in c("default", calcPerturbSig_params[["split_by_col"]], runMixsca
 
     }
 }
+
+# Fail closed if the declared plot directories are missing; they may be
+# legitimately empty when every gene is skipped by the upstream conditions.
+validate_output_directories(c(prtb_score_plot_path, post_prob_plot_path),
+                            label = "visualize plot directories")

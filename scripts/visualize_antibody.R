@@ -41,7 +41,14 @@ ab_expr_plot_path <- file.path(plots_dir, paste0(antibody_capture_flag, "_expres
 
 # Fail closed on reruns: clear stale antibody-expression plots before
 # recomputing so a failed rerun cannot leave old PNGs in the declared output.
-# Also remove expression-plot directories from a previous capture config.
+# Refuse a misconfigured input that lies inside a declared output before
+# clearing anything. Also remove expression-plot directories from a previous
+# capture config.
+assert_inputs_outside_outputs(
+    mixscape_object_path,
+    ab_expr_plot_path,
+    label = "visualize_antibody inputs/outputs"
+)
 remove_stale_antibody_plot_dirs(plots_dir, antibody_capture_flag)
 clear_output_directory(ab_expr_plot_path,
                        label = "antibody expression plot directory")
@@ -110,3 +117,8 @@ for (feature in features) {
                width = width,
                height = height)
 }
+
+# Fail closed if the declared plot directory is missing. It is created only
+# after the assay is confirmed present, so a failed rerun leaves no placeholder.
+validate_output_directories(ab_expr_plot_path,
+                            label = "antibody expression plot directory")

@@ -71,9 +71,16 @@ prtb_data_path <- file.path(sample_dir, "ALL_PRTB_data.csv")
 mixscape_stats_path <- file.path(sample_dir, "mixscape_stats.csv")
 stat_plots_path <- file.path(sample_dir, "plots", "stats")
 
-# Fail closed on reruns: clear every rule-scoped output (files and the
-# per-gene stats plot directory) before recomputing so a failed rerun or a
-# changed gene set cannot leave stale scientific results that look current.
+# Fail closed on reruns: refuse a misconfigured input that lies inside a
+# declared output path before clearing anything, then clear every rule-scoped
+# output (files and the per-gene stats plot directory) before recomputing so a
+# failed rerun or a changed gene set cannot leave stale scientific results.
+assert_inputs_outside_outputs(
+    filtered_object_path,
+    c(mixscape_object_path, metadata_path, stats_path, prtb_data_path,
+      mixscape_stats_path, stat_plots_path),
+    label = "mixscape inputs/outputs"
+)
 clear_output_files(
     c(mixscape_object_path, metadata_path, stats_path, prtb_data_path,
       mixscape_stats_path),
@@ -229,3 +236,14 @@ fwrite(as.data.frame(stat_table), file=file.path(mixscape_stats_path), row.names
 
 # save matrix of PRTB values; slots counts and scale.data are emtpy -> only save data slot
 fwrite(as.data.frame(GetAssayData(object = data, slot = "data", assay = "PRTB")), file=file.path(prtb_data_path), row.names=TRUE)
+
+# Fail closed if any declared output is missing or empty. The stats plot
+# directory is validated as a directory only: it is legitimately empty when no
+# non-targeting guide remains after the upstream filtering.
+validate_output_files(
+    c(mixscape_object_path, metadata_path, stats_path, prtb_data_path,
+      mixscape_stats_path),
+    label = "mixscape outputs"
+)
+validate_output_directories(stat_plots_path,
+                            label = "mixscape stats plot directory")
