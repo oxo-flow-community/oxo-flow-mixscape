@@ -776,6 +776,7 @@ make_multi_pert_object <- function() {
 multi_obj <- make_multi_pert_object()
 multi_dir <- file.path(work, "multi-pert")
 dir.create(multi_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(multi_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
 multi_input <- file.path(multi_dir, "multi.rds")
 saveRDS(multi_obj, multi_input)
 multi_all_path <- file.path(multi_dir, "ALL_object.rds")
@@ -813,6 +814,7 @@ assert(file.exists(file.path(multi_dir, "plots", "LDA_UMAP.png")) &&
 # 2-D LDA branch: collapse PERT3 into PERT2 so RunLDA has 3 labels (2 dims).
 two_dir <- file.path(work, "two-pert")
 dir.create(two_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(two_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
 two_obj <- multi_all
 relabel <- two_obj$KOcall == "PERT3"
 two_obj$KOcall[relabel] <- "PERT2"
@@ -896,7 +898,7 @@ cat("visualize empty-output/single-cell/split branches OK\n")
 # ---- visualize_antibody: pre-normalized antibody data branch --------------
 ab_norm <- ab_obj
 ab_counts <- GetAssayData(ab_norm, assay = "AB", slot = "counts")
-ab_norm[["AB"]] <- SetAssayData(
+ab_norm <- SetAssayData(
     ab_norm, assay = "AB", slot = "data",
     new.data = log1p(ab_counts)
 )
