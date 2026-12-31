@@ -164,9 +164,16 @@ def main():
         if published is not None:
             try:
                 os.unlink(published)
-            except OSError:
-                pass
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            except OSError as exc:
+                sys.stderr.write(
+                    "export_config.py: warning: could not remove staged publish file '%s': %s\n"
+                    % (published, exc))
+        try:
+            shutil.rmtree(tmp_dir)
+        except OSError as exc:
+            sys.stderr.write(
+                "export_config.py: warning: could not remove scratch directory '%s': %s\n"
+                % (tmp_dir, exc))
 
 
 if __name__ == "__main__":

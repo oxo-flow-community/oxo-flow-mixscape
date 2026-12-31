@@ -131,7 +131,7 @@ mx_clear_declared_file() {
 # file inside it and a failed copy leaves no partial output. The destination is
 # re-checked immediately before mv because mv into a directory succeeds.
 mx_publish_staged_file() {
-    local src="$1" dest="$2" dir base pub
+    local src="$1" dest="$2" dir base pub nested_pub
     if [ ! -f "$src" ] || [ -L "$src" ]; then
         echo "ERROR: staged output '$src' is missing or not a regular file" >&2
         return 1
@@ -168,6 +168,18 @@ mx_publish_staged_file() {
         return 1
     fi
     if [ -L "$dest" ] || [ ! -f "$dest" ]; then
+        # The destination directory may have been swapped after the pre-mv
+        # recheck. Attempt to clean the hidden publish temp from its original
+        # path and from a directory destination it may have been moved into.
+        if [ -e "$pub" ] || [ -L "$pub" ]; then
+            rm -f -- "$pub" 2>/dev/null || :
+        fi
+        if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+            nested_pub="$dest/$(basename "$pub")"
+            if [ -e "$nested_pub" ] || [ -L "$nested_pub" ]; then
+                rm -f -- "$nested_pub" 2>/dev/null || :
+            fi
+        fi
         echo "ERROR: published output '$dest' is missing or not a regular file" >&2
         return 1
     fi

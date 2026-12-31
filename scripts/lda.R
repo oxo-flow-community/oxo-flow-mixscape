@@ -68,9 +68,19 @@ stale_outputs <- c(
     filtered_assay_data_path,
     lda_plot_path
 )
-assert_inputs_outside_outputs(mixscape_object_path, stale_outputs,
+# Also clear rule-scoped FILTERED_*_data.csv variants from a previous run.
+# Switching `assay` (e.g. SCT -> RNA) within the same result_path would
+# otherwise leave the previous assay's matrix beside the newly computed one.
+stale_assay_outputs <- list.files(
+    sample_dir,
+    pattern = "^FILTERED_.*_data\\.csv$",
+    full.names = TRUE,
+    include.dirs = TRUE
+)
+clear_outputs <- unique(c(stale_outputs, stale_assay_outputs))
+assert_inputs_outside_outputs(mixscape_object_path, clear_outputs,
                               label = "LDA inputs/outputs")
-clear_output_files(stale_outputs, label = "LDA outputs")
+clear_output_files(clear_outputs, label = "LDA outputs")
 
 ### load mixscape data
 data <- readRDS(file = file.path(mixscape_object_path))

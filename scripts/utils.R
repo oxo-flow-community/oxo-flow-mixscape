@@ -5,14 +5,26 @@ library("data.table")
 # normalizePath(mustWork = FALSE) does not resolve symlinked ancestors (for
 # example /var -> /private/var on macOS) unless the full path exists, which
 # would let a not-yet-created output dodge the input/output ownership guard.
-# Resolve the nearest existing ancestor through the filesystem, then append the
-# remaining lexical components (collapsing '.' and '..').
-canonical_rule_path <- function(path) {
+# Resolve symlinks with an explicit 40-hop bound (matching
+# scripts/guard_shell.sh's mx_canonical_path) so a loop fails closed with a
+# clear error, then append the remaining lexical components (collapsing '.'
+# and '..').
+canonical_rule_path <- function(path, hops = 0L) {
     if (length(path) != 1L || is.na(path) || !nzchar(path)) return(path)
+    if (hops > 40L) {
+        stop(sprintf("cannot resolve path '%s' (symlink loop or more than 40 hops)", path))
+    }
     path <- path.expand(path)
     if (identical(path, "/")) return("/")
     if (is_symlink_path(path)) {
-        return(sub("/+$", "", normalizePath(path, winslash = "/", mustWork = FALSE)))
+        target <- Sys.readlink(path)
+        if (is.na(target) || !nzchar(target)) {
+            stop(sprintf("cannot read symlink target for '%s'", path))
+        }
+        if (!grepl("^/", target)) {
+            target <- file.path(dirname(path), target)
+        }
+        return(canonical_rule_path(target, hops + 1L))
     }
     if (file.exists(path) || dir.exists(path)) {
         return(sub("/+$", "", normalizePath(path, winslash = "/", mustWork = FALSE)))
@@ -25,7 +37,7 @@ canonical_rule_path <- function(path) {
         components <- c(basename(probe), components)
         probe <- parent
     }
-    base <- canonical_rule_path(probe)
+    base <- canonical_rule_path(probe, hops + 1L)
     for (component in components) {
         if (component == "" || component == ".") next
         if (component == "..") {
@@ -35,6 +47,19 @@ canonical_rule_path <- function(path) {
         base <- if (base == "/") paste0("/", component) else paste0(base, "/", component)
     }
     base
+}
+
+# Refuse to clear or create through a symlinked immediate parent directory
+# (for example a symlinked plots_dir above plots/PerturbScore). System-level
+# symlinks such as /var or /tmp above the parent are resolved by
+# canonical_rule_path; this guards the nearest directory whose replacement
+# could redirect rule-scoped deletion/creation outside the result tree.
+assert_parent_not_symlink <- function(path, label = "output path") {
+    parent <- dirname(path)
+    if (is_symlink_path(parent)) {
+        stop(sprintf("refusing to use symlinked parent directory for %s '%s'", label, path))
+    }
+    invisible(parent)
 }
 
 # Refuse to clear obviously unsafe paths (root, home, or the current working
@@ -130,6 +155,7 @@ clear_output_files <- function(paths, label = "rule output files") {
 # that point leaves no empty placeholder output.
 clear_output_directory <- function(path, label = "output directory") {
     assert_safe_output_path(path, label)
+    assert_parent_not_symlink(path, label)
     if (is_symlink_path(path)) {
         unlink(path, force = TRUE)
     } else if (dir.exists(path)) {
@@ -145,6 +171,7 @@ clear_output_directory <- function(path, label = "output directory") {
 
 ensure_output_directory <- function(path, label = "output directory") {
     assert_safe_output_path(path, label)
+    assert_parent_not_symlink(path, label)
     if (is_symlink_path(path)) {
         stop(sprintf("refusing to write through symlinked %s '%s'", label, path))
     }
@@ -212,6 +239,10 @@ assert_nonempty_matrix <- function(x, label = "embedding") {
 # own rule clears it) and all unrelated plot outputs.
 remove_stale_antibody_plot_dirs <- function(plots_dir, current_capture) {
     assert_safe_output_path(plots_dir, "plots directory")
+    assert_parent_not_symlink(plots_dir, "plots directory")
+    if (is_symlink_path(plots_dir)) {
+        stop(sprintf("refusing to clean through symlinked plots directory '%s'", plots_dir))
+    }
     if (!dir.exists(plots_dir)) {
         return(invisible(character(0)))
     }
