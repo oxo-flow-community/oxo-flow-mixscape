@@ -654,7 +654,8 @@ for (rel in c("ALL_metadata.csv", "ALL_stats.txt", "ALL_PRTB_data.csv",
 }
 
 rna_prepped <- NormalizeData(rna_raw, verbose = FALSE)
-VariableFeatures(rna_prepped) <- rownames(rna_prepped)[seq_len(40)]
+pre_vf <- rownames(rna_prepped)[seq_len(40)]
+VariableFeatures(rna_prepped) <- pre_vf
 rna_prepped <- ScaleData(rna_prepped, features = VariableFeatures(rna_prepped),
                          verbose = FALSE)
 rna_skip_dir <- file.path(work, "rna-skip")
@@ -671,8 +672,12 @@ assert(!grepl("Normalizing data", rna_skip_res$output) &&
        !grepl("Scaling data", rna_skip_res$output),
        "pre-normalized/scaled RNA object still entered normalization/scaling")
 rna_skip_obj <- readRDS(rna_skip_out)
-assert(nrow(GetAssayData(rna_skip_obj, slot = "data", assay = "PRTB")) == 40L,
+assert(identical(VariableFeatures(rna_skip_obj), pre_vf),
        "pre-set VariableFeatures were not used (FindVariableFeatures re-ran?)")
+rna_skip_prtb <- GetAssayData(rna_skip_obj, slot = "data", assay = "PRTB")
+assert(nrow(rna_skip_prtb) >= 40L && all(pre_vf %in% rownames(rna_skip_prtb)),
+       "PRTB assay dropped pre-set VariableFeatures; got ",
+       nrow(rna_skip_prtb), " rows")
 pca_emb <- Embeddings(rna_skip_obj, "pca")
 assert(ncol(pca_emb) == 30L,
        "npcs=max(ndims,lda_npcs) branch did not use lda_npcs=30, got ",
