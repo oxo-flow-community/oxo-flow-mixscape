@@ -11,6 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Python for rendered branch tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pinned PyYAML for config_export rendered tests
+        run: python -m pip install --no-deps pyyaml==6.0.1
+
       - name: Install oxo-flow v0.38.0 (versioned asset + SHA-256)
         run: |
           curl -fL -o oxo-flow.tar.gz \
@@ -36,4 +44,7 @@ jobs:
 
       - name: Validate, lint, dry-run, static and real R tests
         shell: bash -el {0}
-        run: ./test/run.sh
+        run: |
+          command -v python3
+          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          PYTHON=python3 ./test/run.sh
