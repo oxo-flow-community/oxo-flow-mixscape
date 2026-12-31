@@ -213,6 +213,73 @@ canon_dotdot <- canonical_rule_path(file.path(canon_link, "sub", "..", "new.txt"
 assert(identical(canon_dotdot, canon_expected),
        "canonical_rule_path did not collapse '..' in missing path: ", canon_dotdot)
 
+# canonical_rule_path fails closed on symlink loops with the same bounded
+# 40-hop error contract as scripts/guard_shell.sh's mx_canonical_path.
+loop_a <- file.path(work, "canon_loop_a")
+loop_b <- file.path(work, "canon_loop_b")
+file.symlink(loop_b, loop_a)
+file.symlink(loop_a, loop_b)
+err <- tryCatch({
+    canonical_rule_path(loop_a)
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlink loop or more than 40 hops", err),
+       "canonical_rule_path did not reject symlink loop: ", err)
+
+# Symlinked immediate parent directories are refused by directory clearing,
+# directory creation and antibody stale-dir cleanup (defense-in-depth parity
+# with the shell helper's parent-directory symlink checks).
+parent_real <- file.path(work, "parent_real")
+dir.create(parent_real)
+writeLines("keep", file.path(parent_real, "keep.txt"))
+parent_link <- file.path(work, "parent_link")
+file.symlink(parent_real, parent_link)
+assert_parent_not_symlink(file.path(parent_real, "child"), label = "safe parent")
+err <- tryCatch({
+    assert_parent_not_symlink(file.path(parent_link, "child"),
+                              label = "symlinked parent")
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlinked parent directory", err),
+       "assert_parent_not_symlink accepted symlinked parent: ", err)
+err <- tryCatch({
+    clear_output_directory(file.path(parent_link, "child"),
+                           label = "symlinked parent dir")
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlinked parent directory", err),
+       "clear_output_directory accepted symlinked parent: ", err)
+assert(file.exists(file.path(parent_real, "keep.txt")),
+       "clear_output_directory through symlinked parent modified target")
+err <- tryCatch({
+    ensure_output_directory(file.path(parent_link, "newchild"),
+                            label = "symlinked parent dir")
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlinked parent directory", err),
+       "ensure_output_directory accepted symlinked parent: ", err)
+assert(!dir.exists(file.path(parent_real, "newchild")),
+       "ensure_output_directory created through symlinked parent")
+plots_real <- file.path(work, "plots_real")
+dir.create(file.path(plots_real, "AB_expression"), recursive = TRUE)
+writeLines("stale", file.path(plots_real, "AB_expression", "OLD.png"))
+plots_link <- file.path(work, "plots_link")
+file.symlink(plots_real, plots_link)
+err <- tryCatch({
+    remove_stale_antibody_plot_dirs(plots_link, "AB")
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlinked plots directory", err),
+       "remove_stale_antibody_plot_dirs accepted symlinked plots dir: ", err)
+assert(file.exists(file.path(plots_real, "AB_expression", "OLD.png")),
+       "remove_stale_antibody_plot_dirs followed symlinked plots dir")
+err <- tryCatch({
+    remove_stale_antibody_plot_dirs(file.path(parent_link, "plots"), "AB")
+    NULL
+}, error = function(e) conditionMessage(e))
+assert(!is.null(err) && grepl("symlinked parent directory", err),
+       "remove_stale_antibody_plot_dirs accepted symlinked parent: ", err)
+
 # ---- output validation helpers --------------------------------------------
 valid_file <- file.path(work, "valid.txt")
 writeLines("x", valid_file)

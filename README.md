@@ -243,8 +243,9 @@ and the `pca` (inherited), `lda` and gated `ldaumap` reductions of
 `FILTERED_object.rds`. Expected
 outputs are non-empty tables/objects; the gated antibody directory appears
 only when `antibody_capture` is set to an assay present in the objects. The
-workflow clears rule-scoped outputs before each run, so stale files from a
-previous gene/capture configuration do not survive.
+workflow clears rule-scoped outputs before each run (including all stale
+`FILTERED_*_data.csv` assay variants when `assay` changes), so stale files
+from a previous gene/capture/assay configuration do not survive.
 
 ### Troubleshooting
 
@@ -282,11 +283,11 @@ declared and cleaned like every other rule output; it is skipped by default
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | `mixscape` | `mixscape` | Seurat 4.4.0 (r-seurat) | identical R script logic (CalcPerturbSig, RunMixscape, stats plots, ALL_* outputs); `snakemake@` I/O/config access replaced with CLI args. Threads 8 = upstream `8 * threads` (threads=1), mem 32000 MB. Rule-scoped outputs (including `ALL_stats.txt` and `plots/stats`) are cleared shape-safely before every run and validated after computing, so failed reruns or changed gene sets cannot leave stale or empty outputs. An input/output ownership guard refuses to clear when the input equals or lies inside a declared output. |
-| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | same LDA/UMAP/FILTERED_* outputs via `PrepLDA`/`RunLDA` (with `lfc_th` forwarded; supports 1-D LDA for single perturbations; `plots/LDA_UMAP.png` is LDA-UMAP for >=3 LDA dims, a 2-D LDA plot for 2 dims, and an LDA 1-score class violin for 1-D single-perturbation samples). Fail-closed: missing perturbed/non-targeting cells, fewer than `npcs+1` significant DE genes, empty embeddings, or `PrepLDA`/`RunLDA` errors exit nonzero after clearing stale outputs rather than writing empty placeholder results (upstream has no empty-result path either); outputs are validated after computing and the ownership guard protects the input. |
+| `lda` | `lda` | Seurat 4.4.0 (r-seurat) | same LDA/UMAP/FILTERED_* outputs via `PrepLDA`/`RunLDA` (with `lfc_th` forwarded; supports 1-D LDA for single perturbations; `plots/LDA_UMAP.png` is LDA-UMAP for >=3 LDA dims, a 2-D LDA plot for 2 dims, and an LDA 1-score class violin for 1-D single-perturbation samples). Fail-closed: missing perturbed/non-targeting cells, fewer than `npcs+1` significant DE genes, empty embeddings, or `PrepLDA`/`RunLDA` errors exit nonzero after clearing stale outputs rather than writing empty placeholder results (upstream has no empty-result path either); outputs are validated after computing and the ownership guard protects the input. Before computing, all rule-scoped `FILTERED_*_data.csv` assay variants from a previous run are also cleared, so switching `assay` in the same `result_path` cannot leave a stale assay matrix beside the new one. |
 | `visualize` | `visualize` | Seurat 4.4.0 (r-seurat) | identical R script logic for PerturbScore and PosteriorProbability plots. `plots/PerturbScore` and `plots/PosteriorProbability` are cleared shape-safely before every run and validated as directories afterwards (empty directories are legitimate when upstream skip conditions apply); stale `*_expression` directories from a previous capture configuration are removed while the active capture is left to its gated rule. The ownership guard protects the input. |
 | `visualize` (optional antibody block) | `visualize_antibody` | Seurat 4.4.0 (r-seurat) | gated by `when = 'config.antibody_capture != ""'`; produces the same `plots/{Antibody_Capture}_expression` violin plots, now a declared rule output cleared shape-safely before every run and validated afterwards. Rejects an empty capture name or one containing path separators; the ownership guard protects the input. Skipped when `antibody_capture` is empty (port default). |
 | `env_export` | `env_export_mixscape`, `env_export_lda` | conda (user's install) | upstream's single rule with an `{env}` wildcard split into two explicit rules (environments cannot be wildcarded). Each shell runs `conda env export` into a per-rule `mktemp -d` scratch under `${TMPDIR:-/tmp}` with a function-form cleanup `EXIT` trap, fails closed on a nonzero conda status or a missing/empty export lacking `name:`/`dependencies:`, clears only its declared output shape-safely, and publishes atomically through `scripts/guard_shell.sh`. `conda` itself is unpinned, exactly as upstream. The export is a snapshot of the host-resolved environment (builds/URLs included), so it varies by resolver/host rather than being a portable lockfile. |
-| `config_export` | `config_export` | pyyaml 6.0.1 | upstream `run:` block (`yaml.dump(config)`) ported to `scripts/export_config.py`; runtime config values passed as CLI args. Validates the exact 23-argument contract, refuses unsafe output paths, clears stale outputs shape-safely, round-trip validates the serialized YAML, stages under `TMPDIR`, and publishes atomically via `os.replace` with cleanup on success and failure. pyyaml pinned at port time (2026-08-15) — upstream relied on the unpinned Snakemake runtime environment. |
+| `config_export` | `config_export` | pyyaml 6.0.1 | upstream `run:` block (`yaml.dump(config)`) ported to `scripts/export_config.py`; runtime config values passed as CLI args. Validates the exact 23-argument contract, refuses unsafe output paths, clears stale outputs shape-safely, round-trip validates the serialized YAML, stages under `TMPDIR`, and publishes atomically via `os.replace` with cleanup on success and failure (cleanup failures are reported as warnings without masking publish errors). pyyaml pinned at port time (2026-08-15) — upstream relied on the unpinned Snakemake runtime environment. |
 | `annot_export` | `annot_export` | — | byte-identical copy of `{input}` (including legitimate zero-byte annotation files). The hardened shell quotes both paths, guards against an input inside a declared output, clears only its declared output shape-safely, stages the copy in per-rule `TMPDIR` scratch, verifies it with `cmp` against the input, and publishes atomically through `scripts/guard_shell.sh`. |
 | `all` (target) | — | — | not ported: oxo-flow's target is implicit (all rules are targets). |
 | demultiplexing | — | — | not ported: not present at v2.0.3 — the Snakefile includes only `common`/`mixscape`/`visualize`/`envs_export` (DAG: 7 rules); pre-processing lives in the separate [epigen/scrnaseq_processing_seurat](https://github.com/epigen/scrnaseq_processing_seurat) module (upstream README §Resources). |
@@ -328,7 +329,7 @@ runs end-to-end.
 ## Test
 
 ```bash
-bash test/run.sh   # validate + lint + dry-run + debug + offline regression checks
+bash test/run.sh   # validate + lint + dry-run + debug + static/rendered branch + real R tests
 ```
 
 `test/check_static.py` (stdlib-only Python 3.6+) adds offline assertions for
@@ -347,23 +348,29 @@ rendered shell.
 rule and sample instance from `main.oxoflow` exactly as the engine does and
 executes the production shells/script in a throwaway repository copy with
 deterministic boundary stubs for `Rscript`, `conda`, and `cp` (or the real
-`scripts/export_config.py`). It currently runs 82 scenarios with 553 assertions
-and 38 mutation probes: default/override invocation, exact R
+`scripts/export_config.py`). It currently runs 82 scenarios with 568 assertions
+and 39 mutation probes: default/override invocation, exact R
 argv and interpreter contracts for both samples and the gated antibody branch,
 R tool failure propagation (including failure after output writes), stale
 output replacement, shape-safe guards, scratch cleanup, guarded atomic
-publish (including a destination-becomes-directory race), corrupt/empty/
-missing outputs, `config_export` YAML round-trip failures and wrong-argument
-diagnostics, and mutation probes showing that removing an individual guard or
-validation makes a test fail. The `config_export` rendered scenarios need
+publish (including destination-becomes-directory races at both the pre-mv
+recheck and the later post-publish window, with post-publish temp cleanup),
+corrupt/empty/missing outputs, `config_export` YAML round-trip failures and
+wrong-argument diagnostics, and mutation probes showing that removing an
+individual guard or validation makes a test fail. These 39 behavioral mutation
+probes cover the shell helpers/rule shells and Python `export_config.py`; R
+guards are covered by behavioral fixture branches and static removal checks in
+`test/check_static.py`, not by an equal-depth per-branch mutation suite. The
+`config_export` rendered scenarios need
 PyYAML (pinned 6.0.1 in `envs/config_export.yaml`; CI installs the same pin).
 If PyYAML is unavailable to the test interpreter, `test_rendered_branches.py`
 prints an explicit SKIP for those config scenarios and still runs the rest.
 
 When an R environment with `data.table`/`ggplot2` is available,
 `test/run.sh` runs `test/test_cleanup.R`, which exercises the rule-scoped
-cleanup, shape-safe symlink/directory handling, input/output ownership guard,
-and output-validation helpers without needing Seurat. When Seurat is
+cleanup, shape-safe symlink/directory handling, symlink-loop and
+parent/plots-directory symlink refusals, input/output ownership guard, and
+output-validation helpers without needing Seurat. When Seurat is
 available (CI creates the pinned Seurat 4.4.0 R environment from
 `envs/seurat_mixscape.yaml`), `test/run.sh` also runs
 `test/test_mixscape_fixture.R`, which executes the real `mixscape.R`, `lda.R`,
@@ -374,11 +381,11 @@ coordinate columns in `LDA_data.csv`, no `ldaumap` reduction for 1-D LDA),
 CLI argument contracts, ownership guards, RNA-assay normalization/variable-
 feature and `npcs = max(ndims, lda_npcs)` branches, custom `grna_split_symbol`
 and split-by columns, `fine_mode`, 2-D/3-D LDA branches with dynamic assay
-outputs, visualize single-cell skip/empty-output and independent split
-branches, pre-normalized antibody data, fail-closed failure paths, and
-stale-output cleanup after changed gene/capture configurations. Local hosts
-without Seurat skip the real fixture test with a printed notice; CI runs it
-explicitly.
+outputs, assay-switch stale `FILTERED_*_data.csv` cleanup in one `result_path`,
+visualize single-cell skip/empty-output and independent split branches,
+pre-normalized antibody data, fail-closed failure paths, and stale-output
+cleanup after changed gene/capture configurations. Local hosts without Seurat
+skip the real fixture test with a printed notice; CI runs it explicitly.
 
 ## License
 

@@ -386,6 +386,8 @@ def guard_shell_errors(gsrc):
             (r'became a non-regular path before publish', "pre-mv recheck"),
             (r'mv -f "\$pub" "\$dest"', "atomic publish move"),
             (r'published output .* missing or not a regular file', "post-publish check"),
+            (r'nested_pub="\$dest/', "post-publish nested temp cleanup"),
+            (r'rm -f -- "\$nested_pub"', "post-publish nested temp removal"),
             (r'\|\|\s*true', "masked failure")):
         present = re.search(pattern, gsrc) is not None
         if label == "masked failure":
@@ -406,7 +408,9 @@ def export_config_errors(src):
                    "yaml.dump(", "yaml.safe_load(", "parsed != config",
                    "tempfile.mkdtemp(prefix=\"mixscape-config-export.\"",
                    "os.replace(published, out_path)",
-                   "shutil.rmtree(tmp_dir, ignore_errors=True)",
+                   "shutil.rmtree(tmp_dir)",
+                   "could not remove scratch directory",
+                   "could not remove staged publish file",
                    "os.path.islink(out_path) or os.path.isdir(out_path)",
                    "parent directory does not exist",
                    "is a directory where a file is expected"):
@@ -524,7 +528,7 @@ def run_static_checks():
                    "assert_safe_output_path(out_path, \"config output path\")",
                    "parsed != config",
                    "os.replace(published, out_path)",
-                   "shutil.rmtree(tmp_dir, ignore_errors=True)"):
+                   "shutil.rmtree(tmp_dir)"):
         check(anchor in exp_src,
               "export_config.py static mutation anchor missing: %s" % anchor)
         check(bool(export_config_errors(exp_src.replace(anchor, "pass"))),
@@ -559,6 +563,12 @@ def run_static_checks():
         check(anchor in gsrc, "guard_shell mutation anchor missing: %s" % anchor)
         check(bool(guard_shell_errors(gsrc.replace(anchor, replacement))),
               "guard_shell static guard failed to reject mutation %r" % anchor)
+    for anchor, replacement in (
+            ('rm -f -- "$nested_pub" 2>/dev/null || :', ":"),
+            ('nested_pub="$dest/$(basename "$pub")"', "nested_pub=/nonexistent")):
+        check(anchor in gsrc, "guard_shell post-publish mutation anchor missing: %s" % anchor)
+        check(bool(guard_shell_errors(gsrc.replace(anchor, replacement))),
+              "guard_shell static guard failed to reject post-publish mutation %r" % anchor)
     for rel in sorted(scripts_referenced):
         if rel.endswith(".R"):
             rsrc = text_if_exists(rel)
@@ -794,8 +804,8 @@ def run_static_checks():
     check("check_static.py" in readme, "README Test section does not mention check_static.py")
     for required_doc in ("test_rendered_branches.py", "shell_harness.py",
                          "test_cleanup.R", "test_mixscape_fixture.R",
-                         "82 scenarios", "553 assertions",
-                         "38 mutation probes", "PyYAML"):
+                         "82 scenarios", "568 assertions",
+                         "39 mutation probes", "PyYAML"):
         check(required_doc in readme,
               "README Test section does not document %s" % required_doc)
     for err in usability_doc_errors(readme, config, env_pins):
@@ -887,12 +897,16 @@ def run_static_checks():
             check(bool(r_script_fail_closed_errors(rel, s.replace(anchor, "NOOP_"))),
                   "%s static guard failed to reject removal of %r" % (rel, anchor))
     for helper in ("canonical_rule_path <- function",
+                   "assert_parent_not_symlink <- function",
                    "assert_inputs_outside_outputs <- function",
                    "validate_output_files <- function",
                    "validate_output_directories <- function",
                    "assert_nonempty_matrix <- function",
                    "is_symlink_path <- function",
-                   "allow_empty = FALSE"):
+                   "allow_empty = FALSE",
+                   "symlink loop or more than 40 hops",
+                   "symlinked parent directory",
+                   "symlinked plots directory"):
         check(helper in utils_src,
               "scripts/utils.R missing hardened helper %s" % helper)
 
@@ -927,6 +941,16 @@ def run_static_checks():
     check(re.search(r'assert_safe_output_path\(', lda_src) is not None and
           re.search(r'clear_output_files\(', lda_src) is not None,
           "lda.R should use safe output path/cleanup helpers")
+    for needle, label in (
+            ("stale_assay_outputs <- list.files(", "assay-variant listing"),
+            ('pattern = "^FILTERED_.*_data\\\\.csv$"', "assay-variant pattern"),
+            ("clear_outputs <- unique(c(stale_outputs, stale_assay_outputs))",
+             "assay-variant clear set"),
+            ("clear_output_files(clear_outputs,", "assay-variant clearing")):
+        check(needle in lda_src, "lda.R missing stale assay switch guard: %s" % label)
+    check(lda_src.find("clear_output_files(clear_outputs") <
+          lda_src.find("readRDS("),
+          "lda.R must clear all stale assay variants before reading input")
     for err in lda_fail_closed_errors(lda_src):
         check(False, err)
     # Self-test: the previously reviewed fail-open pattern must be rejected.
@@ -1041,7 +1065,11 @@ def run_static_checks():
                     r"FILTERED_RNA_data\.csv", r"ldaumap",
                     r"3-D LDA", r"2-D LDA", r"single-cell group skip",
                     r"STAT1_donor", r"pre-normalized antibody",
-                    r"cps_split_by_col = \"batch\""):
+                    r"cps_split_by_col = \"batch\"",
+                    r"lda assay-switch stale cleanup OK",
+                    r"assay switch left stale FILTERED_SCT_data\.csv",
+                    r"FILTERED_SCT_data\.csv.*FILTERED_RNA_data\.csv",
+                    r"setequal\(list\.files\(switch_dir"):
             check(re.search(pat, rtest) is not None,
                   "test/test_mixscape_fixture.R missing assertion: %s" % pat)
     cleanup_test = cleanup_test_path.read_text(encoding="utf-8")
@@ -1049,7 +1077,11 @@ def run_static_checks():
                 r"validate_output_files", r"validate_output_directories",
                 r"assert_nonempty_matrix", r"canonical_rule_path",
                 r"is_symlink_path", r"refusing to write through symlinked",
-                r"allow_empty = TRUE", r"validate_output_directories\(valid_dir"):
+                r"allow_empty = TRUE", r"validate_output_directories\(valid_dir",
+                r"symlink loop or more than 40 hops",
+                r"symlinked parent directory",
+                r"symlinked plots directory",
+                r"assert_parent_not_symlink"):
         check(re.search(pat, cleanup_test) is not None,
               "test/test_cleanup.R missing helper assertion: %s" % pat)
     rendered_test_path = ROOT / "test/test_rendered_branches.py"
@@ -1060,7 +1092,8 @@ def run_static_checks():
     for pat in (r"expect_mutation", r"probe_annot_", r"env_export_mixscape",
                 r"env_export_lda", r"config_export", r"visualize_antibody",
                 r"STUB_RSCRIPT_MODE", r"STUB_CONDA_MODE", r"STUB_CP_MODE",
-                r"publish race", r"PYTHONPATH"):
+                r"publish race", r"late publish race",
+                r"post-publish race temp cleanup", r"PYTHONPATH"):
         check(re.search(pat, rendered_test) is not None,
               "test_rendered_branches.py missing required pattern: %s" % pat)
     run_sh = text("test/run.sh")

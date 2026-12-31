@@ -254,6 +254,23 @@ def probe_helper_publish(h, mutate=None):
     check(entries == ["raced_marker"], "publish nested file into raced dir: %r" % entries)
     check(not h.hidden_publish_entries(h.path("dest")),
           "race failure left hidden temp")
+    # Destination directory is swapped after the pre-mv recheck: simulate the
+    # final window by overriding mv so the staged temp is moved into a newly
+    # created directory at the destination path. The post-publish check must
+    # fail closed and clean the hidden temp from the raced directory.
+    r = shell(h, 'mkdir -p dest\n'
+                 'mv() {\n'
+                 '    local src="$2" dst="$3"\n'
+                 '    mkdir "$dst"\n'
+                 '    command mv -f "$src" "$dst/"\n'
+                 '}\n'
+                 'mx_publish_staged_file stage.txt dest/race-late-out.txt\n')
+    check(r.returncode != 0 and "missing or not a regular file" in r.output,
+          "late publish race not caught: %s" % r.output)
+    check(not h.hidden_publish_entries(h.path("dest")),
+          "late race failure left hidden temp: %r" % h.hidden_publish_entries(h.path("dest")))
+    check(not h.hidden_publish_entries(h.path("dest", "race-late-out.txt")),
+          "late race left hidden temp inside raced dir")
 
 
 def probe_helper_symlink_loop(h, mutate=None):
@@ -334,6 +351,14 @@ def test_shell_helpers():
         file_replace(guard,
                      'if ! cp -f "$src" "$pub"; then\n        rm -f "$pub"\n',
                      'if ! cp -f "$src" "$pub"; then\n'),
+        probe_helper_publish)
+    expect_mutation(
+        "guard_shell: post-publish race temp cleanup",
+        file_replace(guard,
+                     '            if [ -e "$nested_pub" ] || [ -L "$nested_pub" ]; then\n'
+                     '                rm -f -- "$nested_pub" 2>/dev/null || :\n'
+                     '            fi\n',
+                     '            :\n'),
         probe_helper_publish)
 
 
@@ -489,9 +514,8 @@ def probe_annot_publish_race(h, mutate=None):
                          "STUB_CP_RACE_DEST": out},
               mutate_workdir=mutate)
     check(r.returncode != 0, "publish race not rejected")
-    check("became a non-regular path" in r.output or
-          "not a regular file" in r.output,
-          "wrong publish-race error: %s" % r.output)
+    check("became a non-regular path" in r.output,
+          "pre-mv publish-race recheck did not fire: %s" % r.output)
     check(os.path.isdir(out), "raced directory was replaced")
     entries = sorted(os.listdir(out))
     check(entries == ["raced_marker"],
@@ -628,9 +652,9 @@ def make_env_probe(rule, scenario):
                 "STUB_CP_MODE": "race_dir_on", "STUB_CP_CALL": "1",
                 "STUB_CP_RACE_DEST": out}, mutate_workdir=mutate)
             check(r.returncode != 0, "%s publish race not rejected" % rule)
-            check("became a non-regular path" in r.output or
-                  "not a regular file" in r.output,
-                  "%s wrong race error: %s" % (rule, r.output))
+            check("became a non-regular path" in r.output,
+                  "%s pre-mv publish-race recheck did not fire: %s"
+                  % (rule, r.output))
             check(os.path.isdir(out), "%s raced directory replaced" % rule)
             entries = sorted(os.listdir(out))
             check(entries == ["raced_marker"],
@@ -973,7 +997,12 @@ def test_config_export():
                     probe_config_unsafe_output)
     expect_mutation("config_export: scratch directory cleanup",
                     file_replace("scripts/export_config.py",
-                                 "        shutil.rmtree(tmp_dir, ignore_errors=True)\n",
+                                 "        try:\n"
+                                 "            shutil.rmtree(tmp_dir)\n"
+                                 "        except OSError as exc:\n"
+                                 "            sys.stderr.write(\n"
+                                 "                \"export_config.py: warning: could not remove scratch directory '%s': %s\\n\"\n"
+                                 "                % (tmp_dir, exc))\n",
                                  "        pass\n"),
                     probe_config_scratch_failure)
 

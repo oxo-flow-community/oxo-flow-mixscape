@@ -835,6 +835,31 @@ assert(file.exists(file.path(two_dir, "FILTERED_RNA_data.csv")) &&
        "2-D LDA branch missing dynamic RNA or plot output")
 cat("lda multi-class branches OK: 2-D, 3-D ldauMAP, RNA assay output\n")
 
+# ---- lda: assay switch in the same result_path clears old assay matrix -----
+switch_dir <- file.path(work, "lda-assay-switch")
+dir.create(switch_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(switch_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+switch_obj <- all_objects[["S1"]]
+switch_obj <- NormalizeData(switch_obj, assay = "RNA", verbose = FALSE)
+switch_path <- file.path(switch_dir, "ALL_object.rds")
+saveRDS(switch_obj, switch_path)
+run_rule("scripts/lda.R", lda_args(switch_path, assay = "SCT"))
+assert(file.exists(file.path(switch_dir, "FILTERED_SCT_data.csv")) &&
+       file.info(file.path(switch_dir, "FILTERED_SCT_data.csv"))$size > 0,
+       "assay-switch setup did not produce FILTERED_SCT_data.csv")
+run_rule("scripts/lda.R", lda_args(switch_path, assay = "RNA"))
+assert(!file.exists(file.path(switch_dir, "FILTERED_SCT_data.csv")),
+       "assay switch left stale FILTERED_SCT_data.csv beside FILTERED_RNA_data.csv")
+assert(file.exists(file.path(switch_dir, "FILTERED_RNA_data.csv")) &&
+       file.info(file.path(switch_dir, "FILTERED_RNA_data.csv"))$size > 0,
+       "assay switch did not produce non-empty FILTERED_RNA_data.csv")
+assert(setequal(list.files(switch_dir, pattern = "^FILTERED_.*_data\\.csv$"),
+                c("FILTERED_PRTB_data.csv", "FILTERED_RNA_data.csv")),
+       "assay switch left extra FILTERED_*_data.csv variant(s): ",
+       paste(list.files(switch_dir, pattern = "^FILTERED_.*_data\\.csv$"),
+             collapse = ","))
+cat("lda assay-switch stale cleanup OK\n")
+
 # ---- visualize: legitimately empty output, single-cell skip, split branches
 viz_skip_dir <- file.path(work, "visualize-skip")
 dir.create(viz_skip_dir, recursive = TRUE, showWarnings = FALSE)
