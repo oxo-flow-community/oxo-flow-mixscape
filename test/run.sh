@@ -38,7 +38,7 @@ printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$TMP/user_annotation.csv"
     project_name=recipe_probe > "$TMP/dry-run-own-data.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-run-own-data.txt"
 
-echo "==> dry-run + executed cp with a spaced annotation path (quoting-safe annot_export)"
+echo "==> dry-run + executed rendered shell with a spaced annotation path (quoting-safe annot_export)"
 SPACED_DIR="$TMP/spaced dir with spaces"
 mkdir -p "$SPACED_DIR"
 printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$SPACED_DIR/my annot.csv"
@@ -46,20 +46,27 @@ printf 'name,data\nS1,test/fixtures/data/S1.rds\n' > "$SPACED_DIR/my annot.csv"
     data_dir=test/fixtures/data annotation="$SPACED_DIR/my annot.csv" \
     project_name=spaced_probe > "$TMP/dry-run-spaced.txt" 2>&1
 grep -qE "would (execute|run)" "$TMP/dry-run-spaced.txt"
-CP_LINE=$(grep -o 'cp -- "[^"]*" "[^"]*"' "$TMP/dry-run-spaced.txt" | head -1)
-if [ -z "$CP_LINE" ]; then
-    echo "no quoted cp command rendered for the spaced annotation path"
-    exit 1
-fi
-TARGET=$(printf '%s' "$CP_LINE" | sed 's/^cp -- "[^"]*" "//; s/"$//')
-# The engine creates declared-output parents before a rule runs; recreate
-# that here so the rendered command is executed exactly as the rule would.
-mkdir -p "$TMP/$(dirname "$TARGET")"
-(cd "$TMP" && eval "$CP_LINE")
-cmp -s "$SPACED_DIR/my annot.csv" "$TMP/$TARGET" || {
-    echo "spaced annotation copy differs from source"
-    exit 1
-}
+"$PYTHON" - "$SPACED_DIR/my annot.csv" <<'PY'
+import os
+import sys
+sys.path.insert(0, os.path.join(os.getcwd(), "test"))
+from shell_harness import RuleHarness
+
+annotation = sys.argv[1]
+expected = open(annotation, "r").read()
+with RuleHarness() as h:
+    r = h.run("annot_export",
+              config={"annotation": annotation, "project_name": "spaced_probe"})
+    if r.returncode != 0:
+        raise SystemExit("spaced annot_export failed:\n" + r.output)
+    out = r.declared_paths()[0]
+    if not out.endswith("spaced_probe_annot.csv"):
+        raise SystemExit("spaced output path not preserved: %s" % out)
+    if open(out, "r").read() != expected:
+        raise SystemExit("spaced annotation copy differs from source")
+    if h.tmp_entries():
+        raise SystemExit("spaced annot_export left scratch behind")
+PY
 
 echo "==> dry-run rejects the nonexistent config/annotation.csv path (required source input)"
 if "$OXO" dry-run main.oxoflow --samples first:1 annotation=config/annotation.csv \
@@ -91,6 +98,9 @@ echo "==> offline static regression checks (metadata, config/args, fixtures, env
     --dry-run-missing-annotation "$TMP/dry-run-missing-annotation.txt" \
     --dry-run-antibody "$TMP/dry-run-antibody.txt" \
     --debug "$TMP/debug.txt"
+
+echo "==> rendered-command branch tests (executed per rule/sample, stubs + mutations)"
+"$PYTHON" test/test_rendered_branches.py
 
 RSCRIPT_BIN=${RSCRIPT:-Rscript}
 if command -v "$RSCRIPT_BIN" >/dev/null 2>&1 && \

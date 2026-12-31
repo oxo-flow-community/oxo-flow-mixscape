@@ -55,16 +55,27 @@ run_rule <- function(script, args, expect_success = TRUE, expect_pattern = NULL)
     invisible(list(status = status, output = text))
 }
 
-mixscape_args <- function(input, all_object) {
+mixscape_args <- function(input, all_object, assay = "SCT",
+                          variable_features_only = "0",
+                          grna_split_symbol = "-", grna_col = "gRNAcall",
+                          gene_col = "KOcall", nt_term = "NonTargeting",
+                          n_neighbors = "30", ndims = "40",
+                          cps_split_by_col = "", fine_mode = "FALSE",
+                          lfc_th = "0.1", mixscape_split_by_col = "",
+                          min_de_genes = "5", min_cells = "5",
+                          prtb_type = "KO", lda_npcs = "10") {
     c(
-        input, all_object,
-        "SCT", "0", "-", "gRNAcall", "KOcall", "NonTargeting",
-        "30", "40", "", "FALSE", "0.1", "", "5", "5", "KO", "10"
+        input, all_object, assay, variable_features_only, grna_split_symbol,
+        grna_col, gene_col, nt_term, n_neighbors, ndims, cps_split_by_col,
+        fine_mode, lfc_th, mixscape_split_by_col, min_de_genes, min_cells,
+        prtb_type, lda_npcs
     )
 }
 
-lda_args <- function(all_object) {
-    c(all_object, "SCT", "KOcall", "NonTargeting", "KO", "0.1", "10")
+lda_args <- function(all_object, assay = "SCT", gene_col = "KOcall",
+                     nt_term = "NonTargeting", prtb_type = "KO",
+                     lfc_th = "0.1", npcs = "10") {
+    c(all_object, assay, gene_col, nt_term, prtb_type, lfc_th, npcs)
 }
 
 declared_lda_outputs <- c(
@@ -508,5 +519,424 @@ run_rule("scripts/visualize_antibody.R",
 assert(!dir.exists(file.path(ab_fail_dir, "plots", "AB_expression")),
        "missing antibody assay left stale/placeholder plots")
 cat("fail-closed OK: missing antibody assay\n")
+
+# ---- CLI argument contracts and fail-closed input/output ownership guards --
+for (case in list(
+    list("scripts/mixscape.R", rep("x", 17), "expected 18 positional arguments"),
+    list("scripts/lda.R", rep("x", 6), "expected 7 positional arguments"),
+    list("scripts/visualize.R", rep("x", 6), "expected 7 positional arguments"),
+    list("scripts/visualize_antibody.R", rep("x", 3),
+         "expected 4 positional arguments"))) {
+    run_rule(case[[1]], case[[2]], expect_success = FALSE,
+             expect_pattern = case[[3]])
+}
+run_rule("scripts/visualize_antibody.R",
+         c("unused.rds", "KOcall", "NonTargeting", ""),
+         expect_success = FALSE, expect_pattern = "must be non-empty")
+run_rule("scripts/visualize_antibody.R",
+         c("unused.rds", "KOcall", "NonTargeting", "AB/evil"),
+         expect_success = FALSE, expect_pattern = "without path separators")
+cat("CLI argument contract tests OK\n")
+
+mix_guard_dir <- file.path(work, "mixscape-guard")
+dir.create(mix_guard_dir, recursive = TRUE, showWarnings = FALSE)
+mix_guard_input <- file.path(mix_guard_dir, "ALL_object.rds")
+file.copy("test/fixtures/data/S1.rds", mix_guard_input)
+mix_guard_size <- file.info(mix_guard_input)$size
+run_rule("scripts/mixscape.R",
+         mixscape_args(mix_guard_input, mix_guard_input),
+         expect_success = FALSE, expect_pattern = "refusing to clear outputs")
+assert(file.exists(mix_guard_input) &&
+       file.info(mix_guard_input)$size == mix_guard_size,
+       "mixscape ownership guard did not preserve its input")
+
+lda_guard_dir <- file.path(work, "lda-guard")
+dir.create(lda_guard_dir, recursive = TRUE, showWarnings = FALSE)
+lda_guard_input <- file.path(lda_guard_dir, "FILTERED_object.rds")
+writeLines("input must survive", lda_guard_input)
+run_rule("scripts/lda.R", lda_args(lda_guard_input),
+         expect_success = FALSE, expect_pattern = "refusing to clear outputs")
+assert(file.exists(lda_guard_input) &&
+       identical(readLines(lda_guard_input), "input must survive"),
+       "lda ownership guard did not preserve its input")
+
+viz_guard_root <- file.path(work, "visualize-guard")
+dir.create(file.path(viz_guard_root, "plots"), recursive = TRUE,
+           showWarnings = FALSE)
+run_rule("scripts/visualize.R",
+         visualize_args(file.path(viz_guard_root, "plots")),
+         expect_success = FALSE,
+         expect_pattern = "lies inside input directory")
+assert(dir.exists(file.path(viz_guard_root, "plots")),
+       "visualize ownership guard removed the input directory")
+
+ab_guard_root <- file.path(work, "antibody-guard")
+dir.create(file.path(ab_guard_root, "plots"), recursive = TRUE,
+           showWarnings = FALSE)
+run_rule("scripts/visualize_antibody.R",
+         visualize_antibody_args(file.path(ab_guard_root, "plots"),
+                                 antibody_capture = "AB"),
+         expect_success = FALSE,
+         expect_pattern = "lies inside input directory")
+assert(dir.exists(file.path(ab_guard_root, "plots")),
+       "visualize_antibody ownership guard removed the input directory")
+cat("input/output ownership guard tests OK\n")
+
+# ---- lda: no non-targeting cells and lfc_th forwarding --------------------
+no_nt_dir <- file.path(work, "fail-no-nt")
+dir.create(file.path(no_nt_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+no_nt <- all_objects[["S1"]]
+no_nt$mixscape_class.global <- rep("KO", ncol(no_nt))
+no_nt_path <- file.path(no_nt_dir, "ALL_object.rds")
+saveRDS(no_nt, no_nt_path)
+seed_stale_lda_outputs(no_nt_dir)
+run_rule("scripts/lda.R", lda_args(no_nt_path),
+         expect_success = FALSE, expect_pattern = "no non-targeting cells")
+for (rel in declared_lda_outputs) {
+    assert(!file.exists(file.path(no_nt_dir, rel)),
+           "no-NT failure left stale/empty output ", rel)
+}
+
+lfc_dir <- file.path(work, "fail-lfc")
+dir.create(file.path(lfc_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+lfc_input <- file.path(lfc_dir, "ALL_object.rds")
+saveRDS(all_objects[["S1"]], lfc_input)
+seed_stale_lda_outputs(lfc_dir)
+run_rule("scripts/lda.R", lda_args(lfc_input, lfc_th = "100"),
+         expect_success = FALSE,
+         expect_pattern = "logfc.threshold=100")
+for (rel in declared_lda_outputs) {
+    assert(!file.exists(file.path(lfc_dir, rel)),
+           "lfc_th failure left stale/empty output ", rel)
+}
+cat("lda fail-closed OK: no non-targeting cells, lfc_th forwarding\n")
+
+# ---- mixscape: RNA assay normalization/variable-feature branches ----------
+rna_counts <- GetAssayData(all_objects[["S1"]], assay = "RNA", slot = "counts")
+rna_raw <- CreateSeuratObject(
+    counts = rna_counts,
+    meta.data = all_objects[["S1"]][[]][, c("gRNAcall", "KOcall"), drop = FALSE],
+    project = "RNAraw"
+)
+rna_raw <- SetAssayData(rna_raw, assay = "RNA", slot = "data",
+                        new.data = GetAssayData(rna_raw, assay = "RNA",
+                                                slot = "counts"))
+VariableFeatures(rna_raw) <- character(0)
+assert(length(VariableFeatures(rna_raw)) == 0L,
+       "RNA fixture unexpectedly has VariableFeatures")
+
+rna_var_dir <- file.path(work, "rna-variable")
+dir.create(rna_var_dir, recursive = TRUE, showWarnings = FALSE)
+rna_raw_path <- file.path(rna_var_dir, "S1_RNA.rds")
+saveRDS(rna_raw, rna_raw_path)
+rna_var_out <- file.path(rna_var_dir, "ALL_object.rds")
+rna_var_res <- run_rule(
+    "scripts/mixscape.R",
+    mixscape_args(rna_raw_path, rna_var_out, assay = "RNA",
+                  variable_features_only = "1", ndims = "20", lda_npcs = "10")
+)
+assert(grepl("Normalizing data", rna_var_res$output) &&
+       grepl("Scaling data", rna_var_res$output),
+       "RNA counts==data / empty scale.data branches did not run")
+rna_var_obj <- readRDS(rna_var_out)
+vf <- VariableFeatures(rna_var_obj)
+assert(length(vf) > 0L,
+       "variable_features_only=1 did not populate VariableFeatures")
+assert(nrow(GetAssayData(rna_var_obj, slot = "data", assay = "PRTB")) == length(vf),
+       "PRTB features should equal the selected VariableFeatures")
+assert(ncol(GetAssayData(rna_var_obj, slot = "data", assay = "PRTB")) == 100L,
+       "RNA variable-features PRTB cell count mismatch")
+for (rel in c("ALL_metadata.csv", "ALL_stats.txt", "ALL_PRTB_data.csv",
+              "mixscape_stats.csv")) {
+    p <- file.path(rna_var_dir, rel)
+    assert(file.exists(p) && file.info(p)$size > 0,
+           "RNA variable run missing/empty ", rel)
+}
+
+rna_prepped <- NormalizeData(rna_raw, verbose = FALSE)
+pre_vf <- rownames(rna_prepped)[seq_len(40)]
+VariableFeatures(rna_prepped) <- pre_vf
+rna_prepped <- ScaleData(rna_prepped, features = VariableFeatures(rna_prepped),
+                         verbose = FALSE)
+rna_skip_dir <- file.path(work, "rna-skip")
+dir.create(rna_skip_dir, recursive = TRUE, showWarnings = FALSE)
+rna_prepped_path <- file.path(rna_skip_dir, "S1_RNA_prepped.rds")
+saveRDS(rna_prepped, rna_prepped_path)
+rna_skip_out <- file.path(rna_skip_dir, "ALL_object.rds")
+rna_skip_res <- run_rule(
+    "scripts/mixscape.R",
+    mixscape_args(rna_prepped_path, rna_skip_out, assay = "RNA",
+                  variable_features_only = "1", ndims = "20", lda_npcs = "30")
+)
+assert(!grepl("Normalizing data", rna_skip_res$output) &&
+       !grepl("Scaling data", rna_skip_res$output),
+       "pre-normalized/scaled RNA object still entered normalization/scaling")
+rna_skip_obj <- readRDS(rna_skip_out)
+assert(identical(VariableFeatures(rna_skip_obj), pre_vf),
+       "pre-set VariableFeatures were not used (FindVariableFeatures re-ran?)")
+rna_skip_prtb <- GetAssayData(rna_skip_obj, slot = "data", assay = "PRTB")
+assert(nrow(rna_skip_prtb) >= 40L && all(pre_vf %in% rownames(rna_skip_prtb)),
+       "PRTB assay dropped pre-set VariableFeatures; got ",
+       nrow(rna_skip_prtb), " rows")
+pca_emb <- Embeddings(rna_skip_obj, "pca")
+assert(ncol(pca_emb) == 30L,
+       "npcs=max(ndims,lda_npcs) branch did not use lda_npcs=30, got ",
+       ncol(pca_emb))
+cat("mixscape RNA normalization/variable-feature/npcs branches OK\n")
+
+# ---- mixscape: custom grna_split_symbol + split_by_col columns ------------
+split_obj <- readRDS("test/fixtures/data/S1.rds")
+split_obj$gRNAcall <- sub("-", "_", split_obj$gRNAcall, fixed = TRUE)
+split_obj$batch <- rep(c("b1", "b2"), length.out = ncol(split_obj))
+split_dir <- file.path(work, "mixscape-split")
+dir.create(split_dir, recursive = TRUE, showWarnings = FALSE)
+split_path <- file.path(split_dir, "S1_split.rds")
+saveRDS(split_obj, split_path)
+split_out <- file.path(split_dir, "ALL_object.rds")
+split_res <- run_rule(
+    "scripts/mixscape.R",
+    mixscape_args(split_path, split_out, grna_split_symbol = "_",
+                  cps_split_by_col = "batch", mixscape_split_by_col = "batch",
+                  n_neighbors = "10", ndims = "20", lda_npcs = "10")
+)
+split_all <- readRDS(split_out)
+assert(ncol(split_all) == 100L, "split_by mixscape changed cell count")
+assert(all(c("KO", "NonTargeting") %in%
+               as.character(split_all$mixscape_class.global)),
+       "split_by mixscape lost global classes")
+split_stats <- read.csv(file.path(split_dir, "mixscape_stats.csv"),
+                        check.names = FALSE)
+assert(all(c("STAT1_1", "STAT1_2", "STAT1_3") %in% split_stats$gRNA),
+       "custom grna_split_symbol stats rows missing: ",
+       paste(split_stats$gRNA, collapse = ","))
+split_plots <- plot_files(file.path(split_dir, "plots", "stats"))
+assert(length(split_plots) == 1L &&
+       identical(basename(split_plots), "STAT1.png"),
+       "custom grna_split_symbol should yield a single STAT1.png, got ",
+       paste(basename(split_plots), collapse = ","))
+
+# ---- mixscape: fine_mode=TRUE ---------------------------------------------
+fine_obj <- readRDS("test/fixtures/data/S1.rds")
+fine_dir <- file.path(work, "mixscape-fine")
+dir.create(fine_dir, recursive = TRUE, showWarnings = FALSE)
+fine_path <- file.path(fine_dir, "S1_fine.rds")
+saveRDS(fine_obj, fine_path)
+fine_out <- file.path(fine_dir, "ALL_object.rds")
+run_rule("scripts/mixscape.R",
+         mixscape_args(fine_path, fine_out, fine_mode = "TRUE"))
+fine_all <- readRDS(fine_out)
+assert(ncol(fine_all) == 100L,
+       "fine_mode mixscape changed cell count")
+assert(sum(fine_all$mixscape_class.global == "NonTargeting") == 50L,
+       "fine_mode mixscape changed non-targeting classification")
+assert(all(c("ALL_object.rds", "ALL_metadata.csv", "ALL_stats.txt",
+             "ALL_PRTB_data.csv", "mixscape_stats.csv") %in%
+           list.files(fine_dir)),
+       "fine_mode mixscape missing declared outputs")
+cat("mixscape custom grna_split_symbol/split_by/fine_mode branches OK\n")
+
+# ---- lda: multi-perturbation 2-D and 3-D branches + RNA assay output ------
+make_multi_pert_object <- function() {
+    set.seed(2026)
+    n_genes <- 120L
+    n_cells <- 180L
+    pert_names <- c("PERT1", "PERT2", "PERT3")
+    markers <- list(PERT1 = 3:22, PERT2 = 23:42, PERT3 = 43:62)
+    gene_means <- runif(n_genes, 0.5, 20)
+    gene_means[unlist(markers)] <- 1.5
+    counts <- matrix(
+        rpois(n_genes * n_cells, lambda = rep(gene_means, n_cells)),
+        nrow = n_genes, ncol = n_cells
+    )
+    rownames(counts) <- sprintf("GENE%03d", seq_len(n_genes))
+    colnames(counts) <- sprintf("MULTI_CELL%03d", seq_len(n_cells))
+    gRNAcall <- character(n_cells)
+    gRNAcall[seq_len(60L)] <- "NonTargeting"
+    cell_start <- 61L
+    for (pert in pert_names) {
+        idx <- cell_start:(cell_start + 39L)
+        gRNAcall[idx] <- rep(paste0(pert, "-", 1:2), each = 20L)
+        counts[markers[[pert]], idx] <- counts[markers[[pert]], idx] +
+            matrix(rpois(length(markers[[pert]]) * length(idx), lambda = 300),
+                   nrow = length(markers[[pert]]), ncol = length(idx))
+        cell_start <- cell_start + 40L
+    }
+    KOcall <- ifelse(gRNAcall == "NonTargeting", "NonTargeting",
+                     sub("-.*$", "", gRNAcall))
+    obj <- CreateSeuratObject(counts = counts, project = "multi")
+    obj$gRNAcall <- gRNAcall
+    obj$KOcall <- KOcall
+    obj <- SetAssayData(obj, assay = "RNA", slot = "data",
+                        new.data = GetAssayData(obj, assay = "RNA",
+                                                slot = "counts"))
+    VariableFeatures(obj) <- character(0)
+    obj
+}
+
+multi_obj <- make_multi_pert_object()
+multi_dir <- file.path(work, "multi-pert")
+dir.create(multi_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(multi_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+multi_input <- file.path(multi_dir, "multi.rds")
+saveRDS(multi_obj, multi_input)
+multi_all_path <- file.path(multi_dir, "ALL_object.rds")
+multi_res <- run_rule(
+    "scripts/mixscape.R",
+    mixscape_args(multi_input, multi_all_path, assay = "RNA",
+                  ndims = "40", lda_npcs = "10")
+)
+multi_all <- readRDS(multi_all_path)
+assert(length(unique(as.character(multi_all$KOcall))) == 4L,
+       "multi-perturbation fixture lost perturbation labels")
+assert(length(unique(multi_all$KOcall[multi_all$mixscape_class.global == "KO"])) == 3L,
+       "multi-perturbation mixscape did not retain all three perturbed classes: ",
+       paste(unique(multi_all$KOcall[multi_all$mixscape_class.global == "KO"]),
+             collapse = ","))
+
+run_rule("scripts/lda.R", lda_args(multi_all_path, assay = "RNA"))
+multi_filtered <- readRDS(file.path(multi_dir, "FILTERED_object.rds"))
+multi_emb <- Embeddings(multi_filtered, "lda")
+assert(nrow(multi_emb) == ncol(multi_filtered) && ncol(multi_emb) == 3L,
+       "expected 3-D LDA embedding, got ",
+       paste(dim(multi_emb), collapse = "x"))
+assert(all(is.finite(multi_emb)), "3-D LDA embedding has non-finite values")
+assert("ldaumap" %in% Reductions(multi_filtered),
+       "3-D LDA branch did not run UMAP/ldaumap")
+ldaumap_emb <- Embeddings(multi_filtered, "ldaumap")
+assert(ncol(ldaumap_emb) == 2L && all(is.finite(ldaumap_emb)),
+       "ldaumap embedding malformed")
+assert(file.exists(file.path(multi_dir, "FILTERED_RNA_data.csv")),
+       "RNA assay dynamic LDA output FILTERED_RNA_data.csv missing")
+assert(file.exists(file.path(multi_dir, "plots", "LDA_UMAP.png")) &&
+       file.info(file.path(multi_dir, "plots", "LDA_UMAP.png"))$size > 0,
+       "3-D LDA plot missing/empty")
+
+# 2-D LDA branch: collapse PERT3 into PERT2 so RunLDA has 3 labels (2 dims).
+two_dir <- file.path(work, "two-pert")
+dir.create(two_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(two_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+two_obj <- multi_all
+relabel <- two_obj$KOcall == "PERT3"
+two_obj$KOcall[relabel] <- "PERT2"
+two_obj$mixscape_class[relabel] <- sub("^PERT3", "PERT2", two_obj$mixscape_class[relabel])
+two_path <- file.path(two_dir, "ALL_object.rds")
+saveRDS(two_obj, two_path)
+run_rule("scripts/lda.R", lda_args(two_path, assay = "RNA"))
+two_filtered <- readRDS(file.path(two_dir, "FILTERED_object.rds"))
+two_emb <- Embeddings(two_filtered, "lda")
+assert(nrow(two_emb) == ncol(two_filtered) && ncol(two_emb) == 2L,
+       "expected 2-D LDA embedding, got ",
+       paste(dim(two_emb), collapse = "x"))
+assert(all(is.finite(two_emb)), "2-D LDA embedding has non-finite values")
+assert(!("ldaumap" %in% Reductions(two_filtered)),
+       "2-D LDA branch should not run UMAP")
+assert(file.exists(file.path(two_dir, "FILTERED_RNA_data.csv")) &&
+       file.exists(file.path(two_dir, "plots", "LDA_UMAP.png")),
+       "2-D LDA branch missing dynamic RNA or plot output")
+cat("lda multi-class branches OK: 2-D, 3-D ldauMAP, RNA assay output\n")
+
+# ---- lda: assay switch in the same result_path clears old assay matrix -----
+switch_dir <- file.path(work, "lda-assay-switch")
+dir.create(switch_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(switch_dir, "plots"), recursive = TRUE, showWarnings = FALSE)
+switch_obj <- all_objects[["S1"]]
+switch_obj <- NormalizeData(switch_obj, assay = "RNA", verbose = FALSE)
+switch_path <- file.path(switch_dir, "ALL_object.rds")
+saveRDS(switch_obj, switch_path)
+run_rule("scripts/lda.R", lda_args(switch_path, assay = "SCT"))
+assert(file.exists(file.path(switch_dir, "FILTERED_SCT_data.csv")) &&
+       file.info(file.path(switch_dir, "FILTERED_SCT_data.csv"))$size > 0,
+       "assay-switch setup did not produce FILTERED_SCT_data.csv")
+run_rule("scripts/lda.R", lda_args(switch_path, assay = "RNA"))
+assert(!file.exists(file.path(switch_dir, "FILTERED_SCT_data.csv")),
+       "assay switch left stale FILTERED_SCT_data.csv beside FILTERED_RNA_data.csv")
+assert(file.exists(file.path(switch_dir, "FILTERED_RNA_data.csv")) &&
+       file.info(file.path(switch_dir, "FILTERED_RNA_data.csv"))$size > 0,
+       "assay switch did not produce non-empty FILTERED_RNA_data.csv")
+assert(setequal(list.files(switch_dir, pattern = "^FILTERED_.*_data\\.csv$"),
+                c("FILTERED_PRTB_data.csv", "FILTERED_RNA_data.csv")),
+       "assay switch left extra FILTERED_*_data.csv variant(s): ",
+       paste(list.files(switch_dir, pattern = "^FILTERED_.*_data\\.csv$"),
+             collapse = ","))
+cat("lda assay-switch stale cleanup OK\n")
+
+# ---- visualize: legitimately empty output, single-cell skip, split branches
+viz_skip_dir <- file.path(work, "visualize-skip")
+dir.create(viz_skip_dir, recursive = TRUE, showWarnings = FALSE)
+viz_skip_obj <- all_objects[["S1"]]
+viz_skip_obj$mixscape_class.global <- as.character(viz_skip_obj$mixscape_class.global)
+viz_skip_obj$mixscape_class <- as.character(viz_skip_obj$mixscape_class)
+skip_cells <- which(viz_skip_obj$KOcall == "STAT1")
+viz_skip_obj$mixscape_class.global[skip_cells[1]] <- "NP"
+viz_skip_obj$mixscape_class[skip_cells[1]] <- "STAT1 NP"
+viz_skip_obj$mixscape_class_p_ko[skip_cells[1]] <- 0.05
+viz_skip_path <- file.path(viz_skip_dir, "ALL_object.rds")
+saveRDS(viz_skip_obj, viz_skip_path)
+run_rule("scripts/visualize.R", visualize_args(viz_skip_path))
+skip_prtb_dir <- file.path(viz_skip_dir, "plots", "PerturbScore")
+skip_post_dir <- file.path(viz_skip_dir, "plots", "PosteriorProbability")
+assert(dir.exists(skip_prtb_dir) && dir.exists(skip_post_dir),
+       "visualize single-cell skip run missing output directories")
+assert(length(plot_files(skip_prtb_dir)) == 0L,
+       "single-cell group skip did not leave PerturbScore legitimately empty")
+assert(any(grepl("^STAT1.*\\.png$", basename(plot_files(skip_post_dir)))),
+       "single-cell group skip suppressed posterior plot")
+
+viz_split_dir <- file.path(work, "visualize-splits")
+dir.create(viz_split_dir, recursive = TRUE, showWarnings = FALSE)
+viz_split_obj <- all_objects[["S1"]]
+viz_split_obj$mixscape_class.global <- as.character(viz_split_obj$mixscape_class.global)
+viz_split_obj$mixscape_class <- as.character(viz_split_obj$mixscape_class)
+viz_split_obj$batch <- rep(c("b1", "b2"), length.out = ncol(viz_split_obj))
+viz_split_obj$donor <- rep(c("d1", "d2", "d3", "d4"), length.out = ncol(viz_split_obj))
+np_split_cells <- which(viz_split_obj$KOcall == "STAT1")[1:4]
+viz_split_obj$mixscape_class.global[np_split_cells] <- "NP"
+viz_split_obj$mixscape_class[np_split_cells] <- "STAT1 NP"
+viz_split_obj$mixscape_class_p_ko[np_split_cells] <- 0.05
+viz_split_path <- file.path(viz_split_dir, "ALL_object.rds")
+saveRDS(viz_split_obj, viz_split_path)
+run_rule("scripts/visualize.R",
+         visualize_args(viz_split_path, cps_split = "batch",
+                        mixscape_split = ""))
+sp_post <- file.path(viz_split_dir, "plots", "PosteriorProbability")
+sp_prtb <- file.path(viz_split_dir, "plots", "PerturbScore")
+assert(any(grepl("^STAT1_batch\\.png$", basename(plot_files(sp_post)))) &&
+       any(grepl("^STAT1_\\.png$", basename(plot_files(sp_post)))),
+       "cps-only split run missing default/batch posterior plots")
+assert(any(grepl("^STAT1_batch\\.png$", basename(plot_files(sp_prtb)))) &&
+       any(grepl("^STAT1_\\.png$", basename(plot_files(sp_prtb)))),
+       "cps-only split run missing default/batch perturbation plots")
+run_rule("scripts/visualize.R",
+         visualize_args(viz_split_path, cps_split = "",
+                        mixscape_split = "donor"))
+sp_post <- file.path(viz_split_dir, "plots", "PosteriorProbability")
+sp_prtb <- file.path(viz_split_dir, "plots", "PerturbScore")
+assert(any(grepl("^STAT1_donor\\.png$", basename(plot_files(sp_post)))) &&
+       any(grepl("^STAT1_\\.png$", basename(plot_files(sp_post)))) &&
+       !any(grepl("^STAT1_batch\\.png$", basename(plot_files(sp_post)))),
+       "mixscape-split-only run did not replace cps-split outputs")
+assert(any(grepl("^STAT1_donor\\.png$", basename(plot_files(sp_prtb)))) &&
+       any(grepl("^STAT1_\\.png$", basename(plot_files(sp_prtb)))),
+       "mixscape-split-only run missing perturbation plots")
+cat("visualize empty-output/single-cell/split branches OK\n")
+
+# ---- visualize_antibody: pre-normalized antibody data branch --------------
+ab_norm <- ab_obj
+ab_counts <- GetAssayData(ab_norm, assay = "AB", slot = "counts")
+ab_norm <- SetAssayData(
+    ab_norm, assay = "AB", slot = "data",
+    new.data = log1p(ab_counts)
+)
+ab_norm_dir <- file.path(work, "antibody-normalized")
+dir.create(ab_norm_dir, recursive = TRUE, showWarnings = FALSE)
+ab_norm_path <- file.path(ab_norm_dir, "ALL_object.rds")
+saveRDS(ab_norm, ab_norm_path)
+run_rule("scripts/visualize_antibody.R", visualize_antibody_args(ab_norm_path))
+ab_norm_plots <- plot_files(file.path(ab_norm_dir, "plots", "AB_expression"))
+assert(length(ab_norm_plots) == 2L &&
+       setequal(basename(ab_norm_plots), c("CD3.png", "CD4.png")) &&
+       all(file.info(ab_norm_plots)$size > 0),
+       "pre-normalized antibody branch did not produce CD3/CD4 plots")
+cat("visualize_antibody pre-normalized data branch OK\n")
 
 cat("mixscape fixture integration test PASS\n")
