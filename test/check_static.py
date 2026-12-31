@@ -320,6 +320,150 @@ def run_engine_guard_mutation_selftest(meta):
               "metadata engine guard did not reject engine=%r" % (wrong,))
 
 
+def shell_fail_closed_errors(rule, shell, needs_input=False):
+    """Return violations for a hardened shell rule (strict, scratch, guards)."""
+    errors = []
+    if shell is None:
+        return ["%s has no shell" % rule]
+    required = [
+        ("set -euo pipefail", "strict mode"),
+        (". scripts/guard_shell.sh", "guard helper source"),
+        ('tmp=$(mktemp -d "${TMPDIR:-/tmp}/', "per-rule TMPDIR scratch"),
+        ('cleanup() { rm -rf "$tmp"; }', "cleanup function"),
+        ("trap cleanup EXIT", "EXIT trap"),
+        ("mx_assert_safe_output", "unsafe output guard"),
+        ("mx_clear_declared_file", "stale declared output clear"),
+        ("mx_publish_staged_file", "guarded atomic publish"),
+    ]
+    if needs_input:
+        required.append(("mx_guard_input_inside_output", "input/output ownership guard"))
+    if rule.startswith("env_export"):
+        required.extend([
+            ('conda env export > "$staged"', "staged conda export"),
+            ('[ ! -s "$staged" ]', "non-empty environment validation"),
+            ("grep -q '^name:'", "name: validation"),
+            ("grep -q '^dependencies:'", "dependencies: validation"),
+        ])
+    elif rule == "annot_export":
+        required.extend([
+            ('input="{input}"', "quoted input assignment"),
+            ('output="{output}"', "quoted output assignment"),
+            ('cp -- "$input" "$staged"', "staged annotation copy"),
+            ('cmp -s -- "$input" "$staged"', "copy byte validation"),
+            ("[ ! -r \"$input\" ]", "input readability check"),
+        ])
+    for needle, label in required:
+        if needle not in shell:
+            errors.append("%s shell missing %s (%r)" % (rule, label, needle))
+    for pattern, label in ((r"\|\|\s*true", "|| true"),
+                           (r"\btouch\s", "touch"),
+                           (r";\s*exit\s+0", "exit 0")):
+        if re.search(pattern, shell):
+            errors.append("%s shell contains masked pattern %s" % (rule, label))
+    if shell.count("trap cleanup EXIT") != 1:
+        errors.append("%s shell must install exactly one cleanup trap" % rule)
+    return errors
+
+
+def guard_shell_errors(gsrc):
+    """Return violations for scripts/guard_shell.sh."""
+    errors = []
+    for needle in ("mx_canonical_path()", "mx_assert_safe_output()",
+                   "mx_guard_input_inside_output()", "mx_clear_declared_file()",
+                   "mx_publish_staged_file()"):
+        if needle not in gsrc:
+            errors.append("guard_shell.sh missing function %s" % needle)
+    for pattern, label in (
+            (r"-lt 40", "bounded symlink resolution"),
+            (r"is a directory where a file is expected", "directory output refusal"),
+            (r"refusing to clear outputs", "ownership guard refusal"),
+            (r'if \[ ! -f "\$src" \] \|\| \[ -L "\$src" \];', "staged source check"),
+            (r'if \[ ! -d "\$dir" \] \|\| \[ -L "\$dir" \];', "destination dir check"),
+            (r'mktemp "\$dir/\.\$\{base\}\.publish\.XXXXXX"', "destination temp file"),
+            (r'! cp -f "\$src" "\$pub"', "guarded publish copy"),
+            (r'rm -f "\$pub"', "publish temp cleanup"),
+            (r'chmod 0644 "\$pub"', "published permissions"),
+            (r'became a non-regular path before publish', "pre-mv recheck"),
+            (r'mv -f "\$pub" "\$dest"', "atomic publish move"),
+            (r'published output .* missing or not a regular file', "post-publish check"),
+            (r'\|\|\s*true', "masked failure")):
+        present = re.search(pattern, gsrc) is not None
+        if label == "masked failure":
+            if present:
+                errors.append("guard_shell.sh contains || true")
+        elif not present:
+            errors.append("guard_shell.sh missing %s (%s)" % (label, pattern))
+    return errors
+
+
+def export_config_errors(src):
+    """Return violations for scripts/export_config.py."""
+    errors = []
+    for needle in ("EXPECTED_CONFIG_ARGS = 22", "EXPECTED_TOTAL_ARGS",
+                   "len(args) != EXPECTED_TOTAL_ARGS",
+                   "assert_safe_output_path(out_path",
+                   "clear_stale_output(out_path",
+                   "yaml.dump(", "yaml.safe_load(", "parsed != config",
+                   "tempfile.mkdtemp(prefix=\"mixscape-config-export.\"",
+                   "os.replace(published, out_path)",
+                   "shutil.rmtree(tmp_dir, ignore_errors=True)",
+                   "os.path.islink(out_path) or os.path.isdir(out_path)",
+                   "parent directory does not exist",
+                   "is a directory where a file is expected"):
+        if needle not in src:
+            errors.append("export_config.py missing %s" % needle)
+    if re.search(r"\|\|\s*true", src):
+        errors.append("export_config.py contains || true")
+    return errors
+
+
+def r_script_fail_closed_errors(script, rsrc):
+    """Return violations for the hardened R rule scripts."""
+    errors = []
+    if "assert_inputs_outside_outputs(" not in rsrc:
+        errors.append("%s missing input/output ownership guard" % script)
+    if re.search(r"\btry(Catch)?\s*\(", rsrc):
+        errors.append("%s wraps computation in try/tryCatch" % script)
+    if re.search(r"\bquit\s*\(", rsrc):
+        errors.append("%s calls quit() instead of failing nonzero" % script)
+    if re.search(r"\|\|\s*true", rsrc):
+        errors.append("%s contains || true" % script)
+    if script == "scripts/mixscape.R":
+        for needle in ("validate_output_files(", "validate_output_directories(",
+                       'length(args) != 18', "NormalizeData(",
+                       "FindVariableFeatures(", "ScaleData("):
+            if needle not in rsrc:
+                errors.append("mixscape.R missing %s" % needle)
+    elif script == "scripts/lda.R":
+        for needle in ("validate_output_files(", "assert_nonempty_matrix(",
+                       'length(args) != 7'):
+            if needle not in rsrc:
+                errors.append("lda.R missing %s" % needle)
+        for pattern, label in (
+                (r"ko_cells\s*==\s*0[\s\S]{0,400}?\bstop\s*\(", "no-perturbed-cells stop"),
+                (r"nt_cells\s*==\s*0[\s\S]{0,400}?\bstop\s*\(", "no-non-targeting-cells stop"),
+                (r"length\(projected_pcs\)\s*==\s*0[\s\S]{0,400}?\bstop\s*\(", "empty projection stop"),
+                (r"if \(lda_dims >= 3\)\s*\{[^}]*RunUMAP", "ldaumap gate"),
+                (r"if \(lda_dims == 1\)", "1-D LDA branch"),
+                (r"if \(lda_dims == 2\)", "2-D LDA branch")):
+            if re.search(pattern, rsrc, re.S) is None:
+                errors.append("lda.R missing %s" % label)
+    elif script == "scripts/visualize.R":
+        if "validate_output_directories(" not in rsrc:
+            errors.append("visualize.R missing output directory validation")
+        if 'length(args) != 7' not in rsrc:
+            errors.append("visualize.R missing argument count check")
+    elif script == "scripts/visualize_antibody.R":
+        if "validate_output_directories(" not in rsrc:
+            errors.append("visualize_antibody.R missing output directory validation")
+        for needle in ("length(args) != 4",
+                       "antibody_capture must be non-empty",
+                       "without path separators"):
+            if needle not in rsrc:
+                errors.append("visualize_antibody.R missing %s" % needle)
+    return errors
+
+
 def run_static_checks():
     src = text("main.oxoflow")
     config = parse_config(src)
@@ -374,6 +518,17 @@ def run_static_checks():
           % (len(tuple_names), len(ce_placeholders)))
     check(ce_placeholders == tuple_names,
           "config_export argument order in main.oxoflow differs from scripts/export_config.py")
+    for err in export_config_errors(exp_src):
+        check(False, err)
+    for anchor in ("len(args) != EXPECTED_TOTAL_ARGS",
+                   "assert_safe_output_path(out_path, \"config output path\")",
+                   "parsed != config",
+                   "os.replace(published, out_path)",
+                   "shutil.rmtree(tmp_dir, ignore_errors=True)"):
+        check(anchor in exp_src,
+              "export_config.py static mutation anchor missing: %s" % anchor)
+        check(bool(export_config_errors(exp_src.replace(anchor, "pass"))),
+              "export_config.py static guard failed to reject mutation %r" % anchor)
 
     # ---- rule structure, scripts, env pins ----------------------------
     scripts_referenced = set()
@@ -390,11 +545,27 @@ def run_static_checks():
     for rel in sorted(scripts_referenced):
         check((ROOT / rel).is_file(), "referenced script missing: %s" % rel)
     check((ROOT / "scripts/utils.R").is_file(), "scripts/utils.R missing")
+    check((ROOT / "scripts/guard_shell.sh").is_file(),
+          "scripts/guard_shell.sh missing")
+    check("scripts/guard_shell.sh" in scripts_referenced,
+          "guard_shell.sh is not referenced by any rule shell")
+    gsrc = text("scripts/guard_shell.sh")
+    for err in guard_shell_errors(gsrc):
+        check(False, err)
+    for anchor, replacement in (
+            ("-lt 40", "-lt 0"),
+            ("is a directory where a file is expected", "directory output"),
+            ("became a non-regular path before publish", "destination check")):
+        check(anchor in gsrc, "guard_shell mutation anchor missing: %s" % anchor)
+        check(bool(guard_shell_errors(gsrc.replace(anchor, replacement))),
+              "guard_shell static guard failed to reject mutation %r" % anchor)
     for rel in sorted(scripts_referenced):
         if rel.endswith(".R"):
             rsrc = text_if_exists(rel)
             check(rsrc is not None and 'source("scripts/utils.R")' in rsrc,
                   "%s does not source scripts/utils.R" % rel)
+        elif rel == "scripts/guard_shell.sh":
+            check(not rel.endswith(".R"), "guard shell misclassified")
 
     env_files = sorted(p.name for p in (ROOT / "envs").glob("*.yaml"))
     env_set = set()
@@ -422,12 +593,24 @@ def run_static_checks():
             referenced_envs.add(env)
             check((ROOT / env).is_file(), "rule %s references missing env %s" % (name, env))
     check(no_env == ["annot_export"], "expected only annot_export without an env, got %r" % no_env)
-    # annot_export copies user-supplied annotation paths; the shell must
-    # quote both placeholders (and pass -- first) so paths containing
-    # spaces survive rendering and execution.
-    annot_block = next((b for b in blocks if rule_name(b) == "annot_export"), "")
-    check('cp -- \\"{input}\\" \\"{output}\\"' in annot_block,
-          "annot_export shell must quote its paths (cp -- \\\"{input}\\\" \\\"{output}\\\")")
+    # Hardened shell rules: strict mode, scratch cleanup, ownership/stale
+    # guards, validation and guarded atomic publish. annot_export also has to
+    # quote both path placeholders so spaced annotation paths survive.
+    for rule_key, needs_input in (("annot_export", True),
+                                  ("env_export_mixscape", False),
+                                  ("env_export_lda", False)):
+        blk = next((b for b in blocks if rule_name(b) == rule_key), "")
+        shell_val = rule_string(blk, "shell")
+        for err in shell_fail_closed_errors(rule_key, shell_val, needs_input):
+            check(False, err)
+        if shell_val:
+            for anchor in ("set -euo pipefail", "trap cleanup EXIT",
+                           "mx_publish_staged_file"):
+                if anchor in shell_val:
+                    mutated = shell_val.replace(anchor, "", 1)
+                    check(bool(shell_fail_closed_errors(rule_key, mutated, needs_input)),
+                          "%s shell static guard failed to reject removal of %r"
+                          % (rule_key, anchor))
     check(referenced_envs == set("envs/" + f for f in env_files),
           "env files referenced by rules do not match envs/: %r" % sorted(referenced_envs))
 
@@ -609,6 +792,12 @@ def run_static_checks():
     check(re.search(r'(?m)^Antibody_Capture:\s*"AB"\s*$', ref_cfg) is not None,
           "reference config/config.yaml upstream Antibody_Capture default is not AB")
     check("check_static.py" in readme, "README Test section does not mention check_static.py")
+    for required_doc in ("test_rendered_branches.py", "shell_harness.py",
+                         "test_cleanup.R", "test_mixscape_fixture.R",
+                         "82 scenarios", "553 assertions",
+                         "38 mutation probes", "PyYAML"):
+        check(required_doc in readme,
+              "README Test section does not document %s" % required_doc)
     for err in usability_doc_errors(readme, config, env_pins):
         check(False, err)
 
@@ -678,6 +867,34 @@ def run_static_checks():
             continue
         check(re.search(r"\btouch\s|\|\|\s*true", s) is None,
               "%s contains a masked/touch pattern" % rel)
+        for err in r_script_fail_closed_errors(rel, s):
+            check(False, err)
+        anchors = {
+            "scripts/mixscape.R": ["assert_inputs_outside_outputs(",
+                                   "validate_output_files(",
+                                   "validate_output_directories("],
+            "scripts/lda.R": ["assert_inputs_outside_outputs(",
+                              "validate_output_files(",
+                              "assert_nonempty_matrix("],
+            "scripts/visualize.R": ["assert_inputs_outside_outputs(",
+                                    "validate_output_directories("],
+            "scripts/visualize_antibody.R": ["assert_inputs_outside_outputs(",
+                                             "validate_output_directories("],
+        }[rel]
+        for anchor in anchors:
+            check(anchor in s,
+                  "%s static mutation anchor missing: %s" % (rel, anchor))
+            check(bool(r_script_fail_closed_errors(rel, s.replace(anchor, "NOOP_"))),
+                  "%s static guard failed to reject removal of %r" % (rel, anchor))
+    for helper in ("canonical_rule_path <- function",
+                   "assert_inputs_outside_outputs <- function",
+                   "validate_output_files <- function",
+                   "validate_output_directories <- function",
+                   "assert_nonempty_matrix <- function",
+                   "is_symlink_path <- function",
+                   "allow_empty = FALSE"):
+        check(helper in utils_src,
+              "scripts/utils.R missing hardened helper %s" % helper)
 
     lda_block = next((b for b in blocks if rule_name(b) == "lda"), "")
     lda_outputs = rule_outputs(lda_block)
@@ -811,11 +1028,44 @@ def run_static_checks():
                     r"non-empty STAT1 perturbation plot",
                     r"STAT2_batch", r"non-empty STAT2 perturbation plots",
                     r"AB_expression", r"remove stale",
-                    r"PosteriorProbability"):
+                    r"PosteriorProbability",
+                    r"expected 18 positional arguments",
+                    r"expected 7 positional arguments",
+                    r"expected 4 positional arguments",
+                    r"must be non-empty", r"without path separators",
+                    r"refusing to clear outputs", r"lies inside input directory",
+                    r"no non-targeting cells", r"logfc\.threshold=100",
+                    r"Normalizing data", r"Scaling data",
+                    r"VariableFeatures", r"lda_npcs=30",
+                    r'fine_mode = "TRUE"', r'grna_split_symbol = "_"',
+                    r"FILTERED_RNA_data\.csv", r"ldaumap",
+                    r"3-D LDA", r"2-D LDA", r"single-cell group skip",
+                    r"STAT1_donor", r"pre-normalized antibody",
+                    r"cps_split_by_col = \"batch\""):
             check(re.search(pat, rtest) is not None,
                   "test/test_mixscape_fixture.R missing assertion: %s" % pat)
+    cleanup_test = cleanup_test_path.read_text(encoding="utf-8")
+    for pat in (r"assert_inputs_outside_outputs",
+                r"validate_output_files", r"validate_output_directories",
+                r"assert_nonempty_matrix", r"canonical_rule_path",
+                r"is_symlink_path", r"refusing to write through symlinked",
+                r"allow_empty = TRUE", r"validate_output_directories\(valid_dir"):
+        check(re.search(pat, cleanup_test) is not None,
+              "test/test_cleanup.R missing helper assertion: %s" % pat)
+    rendered_test_path = ROOT / "test/test_rendered_branches.py"
+    harness_path = ROOT / "test/shell_harness.py"
+    check(rendered_test_path.is_file(), "test/test_rendered_branches.py missing")
+    check(harness_path.is_file(), "test/shell_harness.py missing")
+    rendered_test = rendered_test_path.read_text(encoding="utf-8")
+    for pat in (r"expect_mutation", r"probe_annot_", r"env_export_mixscape",
+                r"env_export_lda", r"config_export", r"visualize_antibody",
+                r"STUB_RSCRIPT_MODE", r"STUB_CONDA_MODE", r"STUB_CP_MODE",
+                r"publish race", r"PYTHONPATH"):
+        check(re.search(pat, rendered_test) is not None,
+              "test_rendered_branches.py missing required pattern: %s" % pat)
     run_sh = text("test/run.sh")
     for pat in (r"test_mixscape_fixture\.R", r"test_cleanup\.R",
+                r"test_rendered_branches\.py",
                 r"user_annotation\.csv", r"project_name=recipe_probe",
                 r"dry-run-own-data", r"dry-run-missing-annotation",
                 r"annotation=config/annotation\.csv"):
@@ -825,6 +1075,8 @@ def run_static_checks():
     for pat in (r"mamba-org/setup-micromamba",
                 r"environment-file:\s*envs/seurat_mixscape\.yaml",
                 r"environment-name:\s*seurat-mixscape",
+                r"actions/setup-python",
+                r"pyyaml==6\.0\.1",
                 r"shell:\s*bash -el \{0\}",
                 r"\./test/run\.sh"):
         check(re.search(pat, ci) is not None,
@@ -853,8 +1105,12 @@ def run_output_checks(args):
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv",
                     "Rscript scripts/mixscape.R test/fixtures/data/S2.rds",
                     '"SCT"', '"NonTargeting"',
-                    'cp -- "test/fixtures/annotation.csv" "results/mixscape_seurat/configs/myCROPseq_annot.csv"',
-                    "conda env export > results/mixscape_seurat/envs/seurat_mixscape.yaml"):
+                    'input="test/fixtures/annotation.csv"',
+                    'output="results/mixscape_seurat/configs/myCROPseq_annot.csv"',
+                    'output="results/mixscape_seurat/envs/seurat_mixscape.yaml"',
+                    'staged="$tmp/seurat_mixscape.yaml"',
+                    ". scripts/guard_shell.sh", "trap cleanup EXIT",
+                    "mx_publish_staged_file"):
             check(tok in out, "default dry-run missing expanded token %r" % tok)
         check(not re.search(r"visualize_antibody_cohort_S1\s+\[run:", out),
               "default dry-run unexpectedly runs gated visualize_antibody rule")
@@ -887,6 +1143,8 @@ def run_output_checks(args):
               "override dry-run plan should have 7 instances, got %r" % plan_count(out))
         for tok in ('results/mixscape_seurat/configs/probe_annot.csv',
                     'results/mixscape_seurat/configs/probe_config.yaml',
+                    'output="results/mixscape_seurat/configs/probe_annot.csv"',
+                    'output="results/mixscape_seurat/envs/seurat_lda.yaml"',
                     'Rscript scripts/mixscape.R test/fixtures/data/S1.rds results/mixscape_seurat/S1/ALL_object.rds "RNA"',
                     'Rscript scripts/lda.R results/mixscape_seurat/S1/ALL_object.rds "RNA" "KOcall" "NonTargeting" "KO" "0.1" "7"',
                     '"KO" "7"'):
@@ -928,10 +1186,11 @@ def run_output_checks(args):
         check("mixscape_cohort_S2" not in out and "S2/ALL_object.rds" not in out,
               "own-data dry-run (first:1) unexpectedly expanded S2 instances")
         check(re.search(
-            r'cp -- "[^"]*user_annotation\.csv" '
-            r'"results/mixscape_seurat/configs/recipe_probe_annot\.csv"',
-            out) is not None,
-            "own-data dry-run did not copy the user-created annotation CSV")
+            r'input="[^"]*user_annotation\.csv"',
+            out) is not None and
+            'output="results/mixscape_seurat/configs/recipe_probe_annot.csv"' in out,
+            "own-data dry-run did not reference the user-created annotation CSV "
+            "as the annotation input/output")
         check(not unresolved_placeholders(out),
               "unresolved placeholders in own-data dry-run: %r" % unresolved_placeholders(out))
 
@@ -939,13 +1198,14 @@ def run_output_checks(args):
         out = Path(args.dry_run_spaced_annotation).read_text(encoding="utf-8", errors="replace")
         check(plan_count(out) == 7,
               "spaced-annotation dry-run plan should have 7 instances, got %r" % plan_count(out))
-        # The annot_export shell must quote both paths so annotations under
-        # directories containing spaces survive rendering and execution.
+        # The annot_export shell must quote both path assignments so
+        # annotations under directories containing spaces survive rendering
+        # and execution through the staged-copy helper.
         check(re.search(
-            r'cp -- "[^"]*spaced dir with spaces/my annot\.csv" '
-            r'"results/mixscape_seurat/configs/spaced_probe_annot\.csv"',
-            out) is not None,
-            "spaced-annotation dry-run did not render a quoting-safe cp command")
+            r'input="[^"]*spaced dir with spaces/my annot\.csv"',
+            out) is not None and
+            'output="results/mixscape_seurat/configs/spaced_probe_annot.csv"' in out,
+            "spaced-annotation dry-run did not render quoted path assignments")
         check(not unresolved_placeholders(out),
               "unresolved placeholders in spaced-annotation dry-run: %r" % unresolved_placeholders(out))
 
@@ -965,8 +1225,10 @@ def run_output_checks(args):
                      "config_export", "annot_export"):
             check(("Rule: %s" % inst) in out, "debug output missing rule %s" % inst)
         for tok in ('Shell (expanded): Rscript scripts/mixscape.R test/fixtures/data/S2.rds results/mixscape_seurat/S2/ALL_object.rds "SCT"',
-                    "conda env export > results/mixscape_seurat/envs/seurat_lda.yaml",
-                    'cp -- "test/fixtures/annotation.csv" "results/mixscape_seurat/configs/myCROPseq_annot.csv"',
+                    'output="results/mixscape_seurat/envs/seurat_lda.yaml"',
+                    'staged="$tmp/seurat_lda.yaml"',
+                    'input="test/fixtures/annotation.csv"',
+                    'output="results/mixscape_seurat/configs/myCROPseq_annot.csv"',
                     "results/mixscape_seurat/S2/FILTERED_SCT_data.csv"):
             check(tok in out, "debug output missing expanded token %r" % tok)
         check(not unresolved_placeholders(out),
